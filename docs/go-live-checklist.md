@@ -54,6 +54,29 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - [ ] Recommendations from the real closet, "wear this", wear log, outfit feedback.
 - [ ] iPhone app wrapper (Capacitor) and TestFlight build.
 
+## F. Tag lookup – picture-matching logic (decide before go-live: keep / change)
+Status: proposed in the tag lookup test (2026-11-29), not built, not approved.
+Search order when matching a tag to a product picture:
+1. Exact reference (model/fabric/colour; size removed), sold or out-of-stock pages count
+2. Same model, other fabric or wash
+3. Same brand, similar item found from the description – shown as "Similar style from [brand]"
+4. User's own garment photo, cleaned up (background removed)
+5. Other brand's similar item – hidden information for styling only, never shown as the item
+Rules to confirm:
+- Item data (reference, colour, size) always comes from the tag and photo, never from the picture
+- Store the match level (A exact / B other colour / C same model name / D similar) and the evidence (picture source + source that proves the match)
+- Two matching links: compare features; if identical, use the cleanest photo and keep the reference link as proof
+- 2+ candidates: show all of them, the user chooses
+- Search the brand's home market and largest store first, never only the user's country
+- Inditex brands: build the product address from the barcode (section + model + fabric code, colorId)
+- Check every link opens and has a picture before saving it
+- Videos (TikTok/Instagram reels): reference link only, never a picture source
+- Blocked: .ir domains and torob.com; never get around a site's anti-bot protection
+Open questions:
+- Batch upload needs one photo of the whole garment (for step 4) – is it in the flow?
+- Lawyer: web images (retailer, resale, Instagram), other brands' photos, brand authenticity-code checks (Certilogo)
+- Do we keep step 5 at all?
+
 ## In progress (not yet tested on preview)
 - 2026-11-19: Closet "By category" view (Claude Code trial), branch trial/closet-buckets: 7 commits, type check + build pass, nothing under api/ or supabase/. Replaces the old Folders view. Puffer Jacket -> Coats, Blazer -> Jackets, unplaced items -> Needs review at the top. NOT browser-tested yet. Branch problem: it was created from phase3b-request-access (74df24e), which is 2 commits BEHIND phase3a-onboarding (missing bfb5d13 Joined label and 38f7fa4 country dropdown). Must take in phase3a-onboarding before the preview test, then the preview checklist in docs/claude-code-trial/bucket-view-brief.md incl. two-account check. Then fill the trial log.
 - 2026-11-19: fix/require-category (1fe31d4): Camera/Tag Scan ask for a category when it is missing; no more silent "Top". Same branch problem (from phase3b-request-access). Not browser-tested.
