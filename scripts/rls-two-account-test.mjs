@@ -75,6 +75,8 @@ const createdUsers = [];
 const seededCatalog = [];
 const seededArchetypes = [];
 const storagePaths = [];
+const createdItems = [];
+const createdBatches = [];
 
 async function newUser(tag) {
   const email = `rls-test-${tag}-${stamp}@example.com`;
@@ -143,8 +145,9 @@ try {
   }
 
   console.log('\n--- 4. Writes: B cannot touch A, and browsers cannot write server-only tables ---');
-  const insB = await B.client.from('closet_items').insert({ user_id: B.id, name: 'B item', ingestion_channel: 'manual', display_image_source: 'user_original' });
-  check('B cannot insert own closet item from the browser (server-only by design)', !!insB.error);
+  const insB = await B.client.from('closet_items').insert({ user_id: B.id, name: 'B item', ingestion_channel: 'manual', display_image_source: 'user_original' }).select();
+  if (insB.data?.length) createdItems.push(...insB.data.map((r) => r.id));
+  check('B can insert own closet item from the browser (owner write, 20261110120000)', !insB.error, insB.error?.message);
   const insAsA = await B.client.from('closet_items').insert({ user_id: A.id, name: 'forged', ingestion_channel: 'manual', display_image_source: 'user_original' });
   check("B cannot insert an item into A's closet", !!insAsA.error);
 
@@ -158,7 +161,7 @@ try {
 
   await A.client.from('closet_items').update({ name: 'SELF-EDIT' }).eq('id', item.id);
   cur = await admin.from('closet_items').select('name').eq('id', item.id).single();
-  check('A cannot edit own item from the browser (server-only by design)', cur.data?.name === 'A item');
+  check('A can edit own item from the browser (owner write, 20261110120000)', cur.data?.name === 'SELF-EDIT', `name=${cur.data?.name}`);
 
   await A.client.from('closet_items').delete().eq('id', item.id);
   cur = await admin.from('closet_items').select('id').eq('id', item.id);
@@ -210,12 +213,56 @@ try {
   const bClient = await B.client.storage.from(BUCKET).remove([ownPath]);
   const ownStill = await admin.storage.from(BUCKET).download(ownPath);
   check('browser cannot delete even own files (deletion is server-side)', !ownStill.error);
+
+  console.log('\n--- 6. Batch upload: batches, server-only item fields, catalog ---');
+  const aBatch = await seed('batches', { user_id: A.id, mode: 'tags' });
+  createdBatches.push(aBatch.id);
+
+  const bReadsA = await B.client.from('batches').select('*').eq('id', aBatch.id);
+  check("B cannot read A's batches", !bReadsA.error && bReadsA.data.length === 0, bReadsA.error?.message ?? `rows=${bReadsA.data?.length}`);
+  await B.client.from('batches').update({ item_count: 5, completed_at: new Date().toISOString() }).eq('id', aBatch.id);
+  const aBatchNow = await admin.from('batches').select('item_count, completed_at').eq('id', aBatch.id).single();
+  check("B cannot update A's batch", aBatchNow.data?.item_count === 0 && aBatchNow.data?.completed_at === null,
+    `item_count=${aBatchNow.data?.item_count} completed_at=${aBatchNow.data?.completed_at}`);
+  const bInsAsA = await B.client.from('batches').insert({ user_id: A.id, mode: 'tags' }).select();
+  if (bInsAsA.data?.length) createdBatches.push(...bInsAsA.data.map((r) => r.id));
+  check("B cannot insert a batch for A", !!bInsAsA.error);
+
+  const bBatch = await B.client.from('batches').insert({ user_id: B.id, mode: 'tags' }).select().single();
+  if (bBatch.data) createdBatches.push(bBatch.data.id);
+  check('B can create own batch (positive control)', !bBatch.error, bBatch.error?.message);
+
+  const emojiItem = { user_id: B.id, name: 'B batch item', ingestion_channel: 'manual', display_image_source: 'emoji', emoji: 'x', category: 'tops', color_hex: '#112233', is_complete: false };
+  const linkOk = await B.client.from('closet_items').insert({ ...emojiItem, batch_id: bBatch.data?.id }).select().single();
+  if (linkOk.data) createdItems.push(linkOk.data.id);
+  check("(a) B inserts a valid item linked to B's own batch", !linkOk.error, linkOk.error?.message);
+  const linkBad = await B.client.from('closet_items').insert({ ...emojiItem, batch_id: aBatch.id }).select();
+  if (linkBad.data?.length) createdItems.push(...linkBad.data.map((r) => r.id));
+  check("(b) B cannot link an item to A's batch (closet_items_batch_id_user_id_fkey)",
+    !!linkBad.error && /closet_items_batch_id_user_id_fkey/.test(linkBad.error.message),
+    linkBad.error ? `rejected for the wrong reason: ${linkBad.error.message}` : 'was accepted but should have been rejected');
+
+  const bItemId = linkOk.data?.id;
+  for (const [col, val] of [['review_status', 'accepted'], ['match_level', 'exact']]) {
+    const upd = await B.client.from('closet_items').update({ [col]: val }).eq('id', bItemId);
+    const now = await admin.from('closet_items').select(col).eq('id', bItemId).single();
+    check(`B cannot set ${col} on own item (update)`, !!upd.error && now.data?.[col] === null,
+      upd.error ? `${col}=${now.data?.[col]}` : 'update was accepted');
+    const ins = await B.client.from('closet_items').insert({ ...emojiItem, [col]: val }).select();
+    if (ins.data?.length) createdItems.push(...ins.data.map((r) => r.id));
+    check(`B cannot set ${col} on own item (insert)`, !!ins.error);
+  }
+
+  check('A cannot read product_catalog', emptyOrError(await A.client.from('product_catalog').select('*')));
+  check('B cannot read product_catalog', emptyOrError(await B.client.from('product_catalog').select('*')));
 } catch (e) {
   fail++;
   console.log('\nFAIL  Test could not complete: ' + e.message);
 } finally {
   console.log('\n--- Cleanup ---');
   try { if (storagePaths.length) await admin.storage.from(BUCKET).remove(storagePaths); } catch {}
+  try { if (createdItems.length) await admin.from('closet_items').delete().in('id', createdItems); } catch {}
+  try { if (createdBatches.length) await admin.from('batches').delete().in('id', createdBatches); } catch {}
   try { if (seededCatalog.length) await admin.from('product_catalog').delete().in('id', seededCatalog); } catch {}
   try { if (seededArchetypes.length) await admin.from('archetypes').delete().in('id', seededArchetypes); } catch {}
   for (const id of createdUsers) {

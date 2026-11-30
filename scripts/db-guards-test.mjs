@@ -195,13 +195,14 @@ try {
   await accepts('after restore, new items are accepted again',
     admin.from('closet_items').insert({ ...base, display_image_source: 'user_original' }));
 
-  await admin.from('closet_items').update({ deleted_at: daysAgo(15) }).eq('id', aItem);
+  // Items: 7-day trash period since 20261115120000_items_purge_7_days.sql.
+  await admin.from('closet_items').update({ deleted_at: daysAgo(8) }).eq('id', aItem);
   const itemsOld = await admin.rpc('items_due_for_purge');
-  check('trash purge list includes an item deleted over 14 days ago',
+  check('trash purge list includes an item deleted over 7 days ago',
     !itemsOld.error && itemsOld.data.some((r) => r.item_id === aItem), itemsOld.error?.message);
-  await admin.from('closet_items').update({ deleted_at: daysAgo(13) }).eq('id', aItem);
+  await admin.from('closet_items').update({ deleted_at: daysAgo(6) }).eq('id', aItem);
   const itemsNew = await admin.rpc('items_due_for_purge');
-  check('trash purge list does NOT include an item deleted 13 days ago',
+  check('trash purge list does NOT include an item deleted 6 days ago',
     !itemsNew.error && !itemsNew.data.some((r) => r.item_id === aItem), itemsNew.error?.message);
   await admin.from('closet_items').update({ deleted_at: null }).eq('id', aItem);
 
