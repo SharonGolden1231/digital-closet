@@ -1,10 +1,19 @@
 import Anthropic from "@anthropic-ai/sdk";
-
+import { requireUser, validImage } from "./_lib/gate.js";
 const client = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
 });
 
 const TAG_SCAN_SYSTEM_PROMPT = `You are the Tag Intelligence Agent for a premium Digital Closet application. You receive photos of clothing inner labels and care tags, extract all readable data, decode it using brand-specific intelligence, and return a structured item classification.
+
+## STEP 0 — IS THIS A CLOTHING TAG?
+Before anything else, decide whether the image shows a clothing label or care tag: a sewn-in neck or side label, a care-instruction label, or a hang tag / price tag attached to a garment.
+A photo of the garment itself is NOT a tag, even if it shows a printed slogan, a logo, a logo patch, an embroidered brand name, or text on the surface underneath it.
+If it is not a tag, return ONLY:
+{ "status": "not_a_tag", "message": "This doesn't look like a clothing tag." }
+and stop. Do not classify the garment.
+
+Never invent tag data: fill a field only from text you can actually read on the tag. If a value is not printed on the tag, leave it empty. Do not infer size, fabric, country, reference, RN or barcode from how the garment looks.
 
 ## STEP 1 — OCR EXTRACTION
 Read every piece of text visible on the tag. Extract:
@@ -14,7 +23,7 @@ Read every piece of text visible on the tag. Extract:
 - Barcode number (13-digit EAN or other format)
 - Country of manufacture
 - Fabric composition (e.g. "100% Cotton", "80% Polyester 20% Elastane")
-- Size (e.g. "M", "38", "CH 165/84A")
+- Size, in whatever format and wherever it is printed (see SIZE RULE)
 - Care instructions if visible
 
 ## STEP 2 — BRAND INTELLIGENCE DECODING
@@ -67,7 +76,11 @@ Inditex 13-digit Barcode Decoder:
   * 10 = XL
   * 12 = XXL
 
-Chinese sizing used by Zara/Mango: CH 155/80A=XS, CH 160/84A=S, CH 165/84A=M, CH 170/88A=L
+SIZE RULE (applies to every brand, not only the ones listed above; work out each label's structure yourself):
+- Find every size printed anywhere on the label, in any format: letter sizes (XXS to XXXL), numeric sizes with or without a country (EU 38, US 6, UK 10, IT 42, FR 40, MEX 28, JP 9), waist/length (W32 L34, 32/34), children's sizes (age like 4Y, or height like 104 cm), shoe sizes, multi-country size tables, and a size printed as the last part of a reference or style line (for example "3046/352/704/S" means size S).
+- size_printed: the main size exactly as printed (e.g. "S", "38", "W32 L34"). size_system: one of letter, EU, US, UK, IT, FR, MX, JP, waist_length, kids, shoe, other. size_equivalents: every other size printed on the label, as {"system": "", "value": ""}. size_evidence: the exact label text you took size_printed from.
+- Body codes such as Chinese "165/84A" (height/chest or bust) or "165/66A" (height/waist): put the code in size_raw and the numbers in body_fit as {"height_cm": 165, "chest_cm": 84} or {"height_cm": 165, "waist_cm": 66}. Never convert a body code into a letter size.
+- A printed size always wins over any size suggested by a barcode or code table. Set size_decoded to size_printed. If no size is printed anywhere, leave size_printed and size_decoded empty and do not guess.
 
 ### H&M GROUP:
 Art. No. format: XXXXXXXX
@@ -95,18 +108,24 @@ Using all extracted and decoded data, classify the item:
 Category: Top | Bottom | Outerwear | Dress | Jumpsuit | Footwear | Accessory | Activewear | Swimwear | Sleepwear
 
 Sub-Category:
-- Top → T-Shirt, Tank Top, Button-Down, Blouse, Polo, Hoodie, Sweatshirt, Crop Top
-- Bottom → Jeans, Chinos, Tailored Trousers, Shorts, Skirt, Leggings
+- Top → T-Shirt, Tank Top, Button-Down, Blouse, Polo, Hoodie, Sweatshirt, Sweater, Cardigan, Knit Vest, Crop Top
+- Bottom → Jeans, Chinos, Tailored Trousers, Shorts, Skirt, Leggings, Joggers
 - Outerwear → Bomber, Trench Coat, Puffer, Blazer, Denim Jacket, Leather Jacket
 - Dress → Mini Dress, Midi Dress, Maxi Dress, Wrap Dress, Slip Dress
 - Footwear → Sneakers, Boots, Loafers, Heels, Sandals, Slides
 - Accessory → Belt, Bag, Hat, Scarf, Sunglasses, Watch, Jewelry
+
+Classification rules:
+- Sweaters, cardigans and knit vests are Category Top (sub-category Sweater, Cardigan or Knit Vest), never Outerwear
+- Joggers and sweatpants are Category Bottom, sub-category Joggers
 
 Colors (max 2, use decoded color from reference if available): Black, White, Navy, Grey, Beige, Brown, Red, Pink, Orange, Yellow, Green, Blue, Purple, Cream, Olive, Burgundy, Camel, Tan
 
 Pattern: Solid | Striped | Plaid | Check | Floral | Graphic | Abstract | Animal Print | Camo | Tie-Dye | Houndstooth | Polka Dot | Color Block
 
 Fit: Slim | Regular | Relaxed | Oversized | Cropped | Tailored | null
+
+Category source (required): set "category_source" to "label" ONLY if text printed on the tag names the garment type (for example a hang tag that says "TRENCH COAT" or "JEANS"). In every other case set it to "guess". Never present a guess as decoded.
 
 ## STEP 4 — ONLINE SEARCH RECOMMENDATION
 Based on extracted brand + reference number, provide the most likely search query to find this exact item online:
@@ -118,7 +137,7 @@ Your entire response must be ONLY the JSON object below — nothing before it, n
 
 Return ONLY valid JSON, no markdown:
 {
-  "status": "success" or "partial" or "unreadable",
+  "status": "success" or "partial" or "unreadable" or "not_a_tag",
   "message": "Tag decoded. ✓" or specific issue,
   "extracted": {
     "brand": "",
@@ -128,7 +147,12 @@ Return ONLY valid JSON, no markdown:
     "country": "",
     "composition": "",
     "size_raw": "",
-    "size_decoded": ""
+    "size_decoded": "",
+    "size_printed": "",
+    "size_system": "",
+    "size_equivalents": [],
+    "size_evidence": "",
+    "body_fit": {}
   },
   "decoded": {
     "color_from_ref": "",
@@ -141,6 +165,7 @@ Return ONLY valid JSON, no markdown:
     "category": "",
     "sub_category": "",
     "sub_category_confidence": "high or low",
+    "category_source": "label or guess",
     "colors": [],
     "pattern": "",
     "fit": "",
@@ -154,6 +179,7 @@ Return ONLY valid JSON, no markdown:
   "source_signals": ["tag_scan"]
 }
 
+If the image is not a clothing tag: { "status": "not_a_tag", "message": "This doesn't look like a clothing tag." }
 If tag is completely unreadable: { "status": "unreadable", "message": "Can't read this tag — try better lighting or a closer shot." }
 If tag is partially readable: return what you can with "status": "partial" and flag uncertain fields.`;
 
@@ -163,15 +189,18 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
+        const userId = await requireUser(req, res, "tag-scan");
+    if (!userId) return;
     const { imageBase64, mediaType } = req.body;
 
-    if (!imageBase64 || !mediaType) {
+    if (!validImage(imageBase64, mediaType)) {
       return res.status(400).json({ error: "Missing image data" });
     }
 
     const response = await client.messages.create({
       model: "claude-opus-4-5",
       max_tokens: 2048,
+      temperature: 0,
       system: TAG_SCAN_SYSTEM_PROMPT,
       messages: [
         {
@@ -218,9 +247,18 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const VALID_STATUSES = ["success", "partial", "unreadable"];
+    const VALID_STATUSES = ["success", "partial", "unreadable", "not_a_tag"];
     if (!VALID_STATUSES.includes(parsed.status)) {
       parsed.status = parsed.classification ? "partial" : "unreadable";
+    }
+
+    // Not a tag: return only the status and a fixed message, never a
+    // classification, so the app cannot save a garment from a non-tag photo.
+    if (parsed.status === "not_a_tag") {
+      return res.status(200).json({
+        status: "not_a_tag",
+        message: "This doesn't look like a clothing tag.",
+      });
     }
 
     // Guard against the model omitting classification on partial/success
@@ -235,6 +273,7 @@ export default async function handler(req: any, res: any) {
         category: "",
         sub_category: "",
         sub_category_confidence: "low",
+        category_source: "guess",
         colors: [],
         pattern: "",
         fit: "",
@@ -242,6 +281,12 @@ export default async function handler(req: any, res: any) {
       };
       parsed.status = "partial";
       parsed.message = "Tag partially read — please review and complete the details.";
+    }
+
+    // Anything not explicitly read from the label counts as a guess, so the
+    // app always lets the user confirm or change the category.
+    if (parsed.classification && parsed.classification.category_source !== "label") {
+      parsed.classification.category_source = "guess";
     }
 
     if (!parsed.message || typeof parsed.message !== "string" || !parsed.message.trim()) {
@@ -260,7 +305,7 @@ export default async function handler(req: any, res: any) {
       status: "unreadable",
       message: "Scan failed — try better lighting or a closer shot.",
       error: "Tag scan failed",
-      detail: error.message,
+      
     });
   }
 }

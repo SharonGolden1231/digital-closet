@@ -13,6 +13,19 @@ export interface ClosetItem {
   badge: string;
   imageUrl?: string;
   addedAt: string;
+  // Size as printed on the label (or entered by the person) and the body the
+  // garment is made for, in cm. Sources: "label" (tag scan) or "user".
+  size?: string | null;
+  size_system?: string | null;
+  size_equivalents?: { system: string; value: string }[] | null;
+  size_evidence?: string | null;
+  size_source?: "label" | "user" | null;
+  body_code_raw?: string | null;
+  fit_height_cm?: number | null;
+  fit_chest_cm?: number | null;
+  fit_waist_cm?: number | null;
+  fit_hip_cm?: number | null;
+  fit_source?: "label" | "brand_chart" | "user" | null;
 }
 
 export interface AdminLog {
@@ -50,6 +63,13 @@ export interface TagScanResponse {
     composition: string;
     size_raw: string;
     size_decoded: string;
+    // Main size exactly as printed, its system, other printed sizes, the label text it came from.
+    size_printed?: string;
+    size_system?: string;
+    size_equivalents?: { system?: string; value?: string }[];
+    size_evidence?: string;
+    // Body measurements from a body code like 165/84A (the code stays in size_raw).
+    body_fit?: { height_cm?: number; chest_cm?: number; waist_cm?: number };
   };
   decoded: {
     color_from_ref: string;
@@ -62,6 +82,8 @@ export interface TagScanResponse {
     category: string;
     sub_category: string;
     sub_category_confidence: "high" | "low";
+    // "label" only when the tag's printed text names the garment type.
+    category_source?: "label" | "guess";
     colors: string[];
     pattern: string;
     fit: string;
@@ -75,5 +97,5 @@ export interface TagScanResponse {
   source_signals: string[];
 }
 
-export type Tab = "closet" | "add" | "stylist" | "logs";
+export type Tab = "closet" | "add" | "stylist" | "logs" | "requests" | "settings";
 export type Channel = "A" | "B" | "C" | "D";

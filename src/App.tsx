@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
   Camera,
   Tag,
@@ -18,6 +18,9 @@ import {
   ExternalLink,
   Upload,
   Scan,
+  LogOut,
+  Settings as SettingsIcon,
+  Users,
 } from "lucide-react";
 import type {
   ClosetItem,
@@ -27,108 +30,62 @@ import type {
   Tab,
   Channel,
 } from "./types";
+import { supabase, authConfigured, OPENED_FROM_RECOVERY_LINK } from "./lib/supabase";
+import { authFetch } from "./lib/authFetch";
+import { saveItem, loadCloset, newItemId, getPhotoUrl, deleteItem, reclassifyItem, updateItemSize } from "./lib/closetSync";
+import type { AddMeta, Outfit } from "./lib/closetSync";
+import { BUCKETS, bucketOf, bucketLabel, emojiFor } from "./lib/taxonomy";
+import { ACCOUNT_DELETING_EVENT } from "./lib/authFetch";
+import { getAccount, getProfile } from "./lib/account";
+import type { AccountStatus, ProfileResponse } from "./lib/account";
+import { identify, track, resetTracking } from "./lib/track";
+import { InviteSignUp } from "./screens/InviteSignUp";
+import { ConsentScreen } from "./screens/ConsentScreen";
+import { Onboarding } from "./screens/Onboarding";
+import type { Step as OnboardingStep } from "./screens/Onboarding";
+import { Settings } from "./screens/Settings";
+import { DeletionPending } from "./screens/DeletionPending";
+import { Page, Title, Primary, Secondary } from "./screens/ui";
+import { ForgotPassword, SetNewPassword, signInErrorMessage } from "./screens/PasswordScreens";
+import { InviteCard } from "./screens/InviteCard";
+import { RequestAccess } from "./screens/RequestAccess";
+import { AccessRequests } from "./screens/AccessRequests";
+import type { Bucket } from "./lib/taxonomy";
+import { COLOR_HEX } from "./lib/itemStyle";
+import { ItemTile } from "./components/closet/ItemTile";
+import { ClosetFolders } from "./components/closet/ClosetFolders";
+import { ClosetViewToggle } from "./components/closet/ClosetViewToggle";
+import type { ClosetView } from "./components/closet/ClosetViewToggle";
+import { ChangeTypeSheet } from "./components/closet/ChangeTypeSheet";
+import { bucketFor } from "./lib/closetBuckets";
+import { describeSize, sizeFieldsFromTag } from "./lib/sizeLabel";
+import type { FitCm } from "./lib/sizeLabel";
+import { ItemSizeSection } from "./components/closet/ItemSizeSection";
+import type { SizeUnits } from "./lib/sizeLabel";
+
+const SIZE_UNITS_KEY = "dc.sizeUnits";
+
+// Per-device choice of cm or inches for tag sizes; falls back to the units the
+// person chose for their measurements, else inches (as onboarding starts).
+function readSizeUnits(fallback: SizeUnits): SizeUnits {
+  try {
+    const v = window.localStorage.getItem(SIZE_UNITS_KEY);
+    if (v === "metric" || v === "imperial") return v;
+  } catch {
+    // Storage blocked: use the fallback.
+  }
+  return fallback;
+}
+
+function saveSizeUnits(units: SizeUnits) {
+  try {
+    window.localStorage.setItem(SIZE_UNITS_KEY, units);
+  } catch {
+    // Storage blocked: the choice lasts for this screen only.
+  }
+}
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-
-const SEED_ITEMS: ClosetItem[] = [
-  {
-    id: "s1",
-    name: "Tailored Wool Blazer",
-    category: "Outerwear",
-    sub_category: "Blazer",
-    sub_category_confidence: "high",
-    colors: ["Charcoal", "Grey"],
-    pattern: "Solid",
-    fit: "Tailored",
-    brand: "Zara",
-    material: "Wool blend",
-    source_signals: ["brand_import"],
-    badge: "Imported from Zara",
-    addedAt: "2024-11-12T09:23:00Z",
-  },
-  {
-    id: "s2",
-    name: "Slim Black Denim",
-    category: "Bottom",
-    sub_category: "Jeans",
-    sub_category_confidence: "high",
-    colors: ["Black"],
-    pattern: "Solid",
-    fit: "Slim",
-    brand: "Uniqlo",
-    material: "98% Cotton 2% Elastane",
-    source_signals: ["tag_scan"],
-    badge: "Digitized via Tag",
-    addedAt: "2024-11-18T14:05:00Z",
-  },
-  {
-    id: "s3",
-    name: "Ivory Linen Blouse",
-    category: "Top",
-    sub_category: "Blouse",
-    sub_category_confidence: "high",
-    colors: ["Cream", "Beige"],
-    pattern: "Solid",
-    fit: "Relaxed",
-    brand: "Mango",
-    material: "100% Linen",
-    source_signals: ["image"],
-    badge: "Background Cleaned",
-    addedAt: "2024-12-02T11:40:00Z",
-  },
-  {
-    id: "s4",
-    name: "Camel Trench Coat",
-    category: "Outerwear",
-    sub_category: "Trench Coat",
-    sub_category_confidence: "high",
-    colors: ["Camel"],
-    pattern: "Solid",
-    fit: "Regular",
-    brand: "Zara",
-    material: "Polyester blend",
-    source_signals: ["tag_scan", "visual_search"],
-    badge: "Digitized via Tag",
-    addedAt: "2024-12-15T16:22:00Z",
-  },
-  {
-    id: "s5",
-    name: "Olive Cargo Trousers",
-    category: "Bottom",
-    sub_category: "Tailored Trousers",
-    sub_category_confidence: "low",
-    colors: ["Olive"],
-    pattern: "Solid",
-    fit: "Regular",
-    brand: "Nike",
-    material: "Cotton twill",
-    source_signals: ["image"],
-    badge: "Camera Upload",
-    addedAt: "2025-01-08T08:15:00Z",
-  },
-];
-
-const COLOR_HEX: Record<string, string> = {
-  Black: "#2B2927",
-  White: "#F7F4EE",
-  Navy: "#1e3a5f",
-  Grey: "#9CA3AF",
-  Charcoal: "#36454F",
-  Beige: "#D4B896",
-  Brown: "#8B6914",
-  Red: "#B91C1C",
-  Pink: "#F4A7B9",
-  Orange: "#EA580C",
-  Yellow: "#CA8A04",
-  Green: "#15803D",
-  Blue: "#2563EB",
-  Purple: "#7C3AED",
-  Cream: "#F5F1EB",
-  Olive: "#6B7C3E",
-  Burgundy: "#800020",
-  Camel: "#C19A6B",
-  Tan: "#D2B48C",
-};
 
 const CATEGORY_ICONS: Record<string, string> = {
   Top: "👕",
@@ -154,6 +111,9 @@ const MANUAL_CATEGORIES = [
       "Polo",
       "Hoodie",
       "Sweatshirt",
+      "Sweater",
+      "Cardigan",
+      "Knit Vest",
       "Crop Top",
     ],
   },
@@ -166,6 +126,7 @@ const MANUAL_CATEGORIES = [
       "Shorts",
       "Skirt",
       "Leggings",
+      "Joggers",
     ],
   },
   {
@@ -221,6 +182,188 @@ const MANUAL_CATEGORIES = [
   },
 ];
 
+// Returns the canonical taxonomy spelling for a category (case-insensitive),
+// or null when it is blank or outside the taxonomy.
+function canonicalCategory(raw: string | null | undefined): string | null {
+  const key = (raw || "").trim().toLowerCase();
+  if (!key) return null;
+  const match = MANUAL_CATEGORIES.find((c) => c.category.toLowerCase() === key);
+  return match ? match.category : null;
+}
+
+// Returns the taxonomy spelling of a type when it belongs to the category,
+// otherwise null (so the user picks one).
+function matchSubCategory(category: string, raw: string | null | undefined): string | null {
+  const key = (raw || "").trim().toLowerCase();
+  const cat = MANUAL_CATEGORIES.find((c) => c.category === category);
+  if (!key || !cat) return null;
+  return cat.subCategories.find((s) => s.toLowerCase() === key) || null;
+}
+
+// Shown when a scan returns no usable category: the user must pick a category
+// and then a type before "Add to Closet" is enabled.
+function CategoryPicker({
+  value,
+  onChange,
+  subValue,
+  onSubChange,
+}: {
+  value: string | null;
+  onChange: (category: string) => void;
+  subValue: string | null;
+  onSubChange: (subCategory: string) => void;
+}) {
+  const subOptions = (MANUAL_CATEGORIES.find((c) => c.category === value) || { subCategories: [] as string[] })
+    .subCategories;
+  return (
+    <div className="space-y-2">
+      <p className="text-xs uppercase tracking-widest font-medium" style={{ color: "var(--mid-grey)" }}>
+        Pick a category to continue
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        {MANUAL_CATEGORIES.map((cat) => {
+          const selected = value === cat.category;
+          return (
+            <button
+              key={cat.category}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onChange(cat.category)}
+              className="flex items-center gap-3 p-3 rounded-xl text-left transition-all"
+              style={{
+                background: selected ? "var(--success-bg)" : "white",
+                border: "1px solid " + (selected ? "var(--emerald)" : "var(--warm-grey)"),
+              }}
+            >
+              <span className="text-2xl">{CATEGORY_ICONS[cat.category] || "👗"}</span>
+              <span className="text-sm font-medium" style={{ color: "var(--ink)" }}>
+                {cat.category}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {value && subOptions.length > 0 && (
+        <>
+          <p className="text-xs uppercase tracking-widest font-medium pt-2" style={{ color: "var(--mid-grey)" }}>
+            Pick a type
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {subOptions.map((sub) => {
+              const selected = subValue === sub;
+              return (
+                <button
+                  key={sub}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onSubChange(sub)}
+                  className="px-3 py-2 rounded-full text-xs font-medium transition-all"
+                  style={{
+                    background: selected ? "var(--success-bg)" : "white",
+                    border: "1px solid " + (selected ? "var(--emerald)" : "var(--warm-grey)"),
+                    color: "var(--ink)",
+                  }}
+                >
+                  {sub}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Category and type on a scan's confirm screen. The AI's answer is used until
+// the user changes it; a missing AI category forces a pick (category + type).
+function useCategoryChoice(aiCategoryRaw: string | null | undefined, aiSubRaw: string | null | undefined) {
+  const [pickedCategory, setPickedCategory] = useState<string | null>(null);
+  const [pickedSub, setPickedSub] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const aiCategory = canonicalCategory(aiCategoryRaw);
+  const aiSub = (aiSubRaw || "").trim();
+  const overridden = pickedCategory !== null;
+  const category = overridden ? pickedCategory : aiCategory;
+  const subCategory = overridden ? pickedSub || "" : aiSub;
+  // What the picker shows as selected: the user's pick, else the AI's answer.
+  const shownCategory = category;
+  const shownSub = overridden ? pickedSub : aiCategory ? matchSubCategory(aiCategory, aiSub) : null;
+  return {
+    aiCategory,
+    aiSub,
+    category,
+    subCategory,
+    overridden,
+    pickerOpen: !aiCategory || changing,
+    ready: !!category && (!overridden || !!pickedSub),
+    // Only a change against a category the AI did return counts as a change.
+    changedFromAi: !!aiCategory && overridden && (pickedCategory !== aiCategory || (pickedSub || "") !== aiSub),
+    shownCategory,
+    shownSub,
+    openPicker: () => setChanging(true),
+    pickCategory: (cat: string) => {
+      setPickedCategory(cat);
+      setPickedSub(matchSubCategory(cat, aiSub));
+    },
+    pickSub: (sub: string) => {
+      setPickedCategory(shownCategory);
+      setPickedSub(sub);
+    },
+    reset: () => {
+      setPickedCategory(null);
+      setPickedSub(null);
+      setChanging(false);
+    },
+  };
+}
+
+type CategoryChoice = ReturnType<typeof useCategoryChoice>;
+
+// Name for an item whose type the user changed before saving, so the AI's
+// old garment word ("Trousers") is not kept: "Zara Camel Trench Coat".
+function nameFromType(brand: string | null | undefined, colors: string[] | null | undefined, type: string): string {
+  const b = (brand || "").split(" (")[0].trim();
+  const parts = [b && b.toLowerCase() !== "unknown" ? b : "", colors && colors[0] ? colors[0] : "", type];
+  return parts.filter(Boolean).join(" ");
+}
+
+// Confirm-screen control: a "Change" link (or the open picker), plus the
+// low-confidence note for Tag Scan categories not printed on the label.
+function ConfirmCategory({ choice, lowConfidence }: { choice: CategoryChoice; lowConfidence: boolean }) {
+  return (
+    <div className="space-y-2">
+      {(lowConfidence || !choice.pickerOpen) && (
+        <div className="flex items-center gap-3">
+          {lowConfidence && (
+            <p className="text-xs" style={{ color: "#92400E" }}>
+              Low confidence: please confirm the category
+            </p>
+          )}
+          {!choice.pickerOpen && (
+            <button
+              type="button"
+              onClick={choice.openPicker}
+              className="ml-auto text-xs font-medium underline"
+              style={{ color: "var(--emerald)" }}
+            >
+              Change category
+            </button>
+          )}
+        </div>
+      )}
+      {choice.pickerOpen && (
+        <CategoryPicker
+          value={choice.shownCategory}
+          onChange={choice.pickCategory}
+          subValue={choice.shownSub}
+          onSubChange={choice.pickSub}
+        />
+      )}
+    </div>
+  );
+}
+
 const COLORS_LIST = [
   "Black", "White", "Navy", "Grey", "Beige", "Brown", "Red", "Pink",
   "Orange", "Yellow", "Green", "Blue", "Purple", "Cream", "Olive",
@@ -246,10 +389,6 @@ const BRANDS = [
 ];
 
 // ─── Utility ──────────────────────────────────────────────────────────────────
-
-function genId() {
-  return "i_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-}
 
 function genLogId() {
   return "l_" + Date.now();
@@ -325,36 +464,40 @@ function compressImage(file: File): Promise<{ base64: string; mediaType: string 
   });
 }
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      resolve(result.split(",")[1]);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-function getBadgeStyle(badge: string) {
-  if (badge.indexOf("Imported") === 0)
-    return { background: "#F0F0F5", color: "#2D2D5A", border: "1px solid #C0C0D4" };
-  if (badge === "Digitized via Tag")
-    return { background: "#EDF5F0", color: "#1A3028", border: "1px solid #C0D4CC" };
-  if (badge === "Camera Upload" || badge === "Background Cleaned")
-    return { background: "#F5EEF0", color: "#5A2D4A", border: "1px solid #D4B8C4" };
-  return { background: "#F0ECE4", color: "#5A4A3A", border: "1px solid #D4C8B8" };
-}
-
 function buildShopSearchUrl(query: string) {
   return "https://www.google.com/search?q=" + encodeURIComponent(query) + "&tbm=shop";
 }
 
-// ─── Onboarding ───────────────────────────────────────────────────────────────
+// ─── Login ────────────────────────────────────────────────────────────────────
 
-function OnboardScreen({ onEnter }: { onEnter: (name: string) => void }) {
-  const [name, setName] = useState("");
+function LoginScreen() {
+  const [mode, setMode] = useState<"signin" | "invite" | "forgot" | "request" | "request_full">("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async () => {
+    if (busy || !email.trim() || !password) return;
+    if (!authConfigured) {
+      setError("Sign-in isn't set up on this site yet.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password: password,
+      });
+      if (signInError) {
+        setError(signInErrorMessage(signInError));
+      }
+    } catch {
+      setError("Couldn't sign in — check your connection and try again.");
+    }
+    setBusy(false);
+  };
 
   return (
     <div
@@ -383,20 +526,38 @@ function OnboardScreen({ onEnter }: { onEnter: (name: string) => void }) {
             </p>
           </div>
         </div>
-        <div className="space-y-3">
+        {mode === "invite" ? (
+          <InviteSignUp onBack={() => setMode("signin")} onWaveFull={() => setMode("request_full")} />
+        ) : mode === "request" || mode === "request_full" ? (
+          <RequestAccess onBack={() => setMode("signin")} waveFull={mode === "request_full"} />
+        ) : mode === "forgot" ? (
+          <ForgotPassword
+            initialEmail={email}
+            onBack={() => {
+              setMode("signin");
+              setError("");
+            }}
+          />
+        ) : (
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
           <label
             className="text-xs uppercase tracking-widest font-medium block"
             style={{ color: "#B8956A" }}
           >
-            Your Name
+            Email
           </label>
           <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && name.trim()) onEnter(name.trim());
-            }}
-            placeholder="Enter to begin"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@example.com"
+            autoComplete="username"
             autoFocus
             className="w-full px-4 py-3 rounded-xl text-sm focus:outline-none"
             style={{
@@ -405,17 +566,62 @@ function OnboardScreen({ onEnter }: { onEnter: (name: string) => void }) {
               color: "#F7F4EE",
             }}
           />
-          <button
-            onClick={() => {
-              if (name.trim()) onEnter(name.trim());
+          <label
+            className="text-xs uppercase tracking-widest font-medium block"
+            style={{ color: "#B8956A" }}
+          >
+            Password
+          </label>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Your password"
+            autoComplete="current-password"
+            className="w-full px-4 py-3 rounded-xl text-sm focus:outline-none"
+            style={{
+              background: "rgba(255,255,255,0.07)",
+              border: "1px solid rgba(61,122,95,0.4)",
+              color: "#F7F4EE",
             }}
-            disabled={!name.trim()}
+          />
+          {error && (
+            <p className="text-xs" style={{ color: "#F5B5B5" }}>
+              {error}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={busy || !email.trim() || !password}
             className="w-full py-3 rounded-xl text-sm font-medium transition-all disabled:opacity-40"
             style={{ background: "#B8956A", color: "#1A3028" }}
           >
-            Enter Closet →
+            {busy ? "Signing in…" : "Sign in →"}
           </button>
-        </div>
+          <p className="text-xs text-center">
+            <button
+              type="button"
+              onClick={() => setMode("forgot")}
+              className="underline"
+              style={{ color: "rgba(181,175,164,0.8)" }}
+            >
+              Forgot password?
+            </button>
+          </p>
+          <p className="text-xs text-center pt-1" style={{ color: "rgba(181,175,164,0.7)" }}>
+            Invite-only.{" "}
+            <button type="button" onClick={() => setMode("invite")} className="underline">
+              I have an invite code
+            </button>
+          </p>
+          <p className="text-xs text-center" style={{ color: "rgba(181,175,164,0.7)" }}>
+            No code?{" "}
+            <button type="button" onClick={() => setMode("request")} className="underline">
+              Request access
+            </button>
+          </p>
+        </form>
+        )}
       </div>
     </div>
   );
@@ -427,14 +633,21 @@ function ChannelA({
   onAddItem,
   onLog,
 }: {
-  onAddItem: (item: Partial<ClosetItem>, imageUrl?: string) => void;
+  onAddItem: (
+    item: Partial<ClosetItem>,
+    imageUrl?: string,
+    meta?: AddMeta
+  ) => void;
   onLog: (method: string, exc: string, detail: string) => void;
 }) {
   const [phase, setPhase] = useState<"idle" | "loading" | "fail" | "success" | "done">("idle");
   const [message, setMessage] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
   const [result, setResult] = useState<ClassifyResponse | null>(null);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const choice = useCategoryChoice(result ? result.category : null, result ? result.sub_category : null);
+  const { category, subCategory, ready } = choice;
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -446,17 +659,21 @@ function ChannelA({
 
       const objectUrl = URL.createObjectURL(file);
       setPreview(objectUrl);
+      setPhotoFile(file);
+      choice.reset();
       setPhase("loading");
       setMessage("Evaluating image quality…");
 
       try {
-        const base64 = await fileToBase64(file);
-        const res = await fetch("/api/classify-item", {
+        // Shrink the photo first (same step the tag scan uses) so a large
+        // phone photo cannot exceed the server's request size limit.
+        const { base64, mediaType } = await compressImage(file);
+        const res = await authFetch("/api/classify-item", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             imageBase64: base64,
-            mediaType: file.type,
+            mediaType,
           }),
         });
 
@@ -499,14 +716,25 @@ function ChannelA({
   );
 
   const confirmAdd = () => {
-    if (!result) return;
+    if (!result || !ready) return;
+    if (choice.changedFromAi) {
+      track("category_changed_before_save", {
+        channel: "camera",
+        from_category: choice.aiCategory,
+        from_type: choice.aiSub.slice(0, 60),
+        to_category: category,
+        to_type: subCategory,
+      });
+    }
     const colorLabel = result.colors && result.colors[0] ? result.colors[0] : "";
     onAddItem(
       {
-        name: result.name || result.sub_category + " (" + colorLabel + ")",
-        category: result.category,
-        sub_category: result.sub_category,
-        sub_category_confidence: result.sub_category_confidence,
+        name: choice.changedFromAi
+          ? nameFromType(result.brand, result.colors, subCategory)
+          : result.name || subCategory + " (" + colorLabel + ")",
+        category: category,
+        sub_category: subCategory,
+        sub_category_confidence: choice.overridden ? "high" : result.sub_category_confidence,
         colors: result.colors,
         pattern: result.pattern,
         fit: result.fit,
@@ -515,13 +743,15 @@ function ChannelA({
         source_signals: ["image"],
         badge: "Camera Upload",
       },
-      preview || undefined
+      preview || undefined,
+      { file: photoFile || undefined, raw: result }
     );
     setPhase("done");
     setTimeout(() => {
       setPhase("idle");
       setPreview(null);
       setResult(null);
+      choice.reset();
       setMessage("");
     }, 2000);
   };
@@ -530,6 +760,7 @@ function ChannelA({
     setPhase("idle");
     setPreview(null);
     setResult(null);
+    choice.reset();
     setMessage("");
   };
 
@@ -665,8 +896,8 @@ function ChannelA({
             </div>
             <div className="grid grid-cols-2 gap-y-2 gap-x-4">
               {[
-                ["Name", result.name],
-                ["Category", result.category + " → " + result.sub_category],
+                ["Name", choice.changedFromAi ? nameFromType(result.brand, result.colors, subCategory) : result.name],
+                ["Category", (category || "—") + " → " + (subCategory || "—")],
                 ["Colors", result.colors ? result.colors.join(", ") : ""],
                 ["Pattern", result.pattern],
                 ["Fit", result.fit || "—"],
@@ -689,10 +920,17 @@ function ChannelA({
               </p>
             )}
           </div>
+          <ConfirmCategory choice={choice} lowConfidence={false} />
           <button
             onClick={confirmAdd}
+            disabled={!ready}
             className="w-full py-3 rounded-xl text-sm font-medium"
-            style={{ background: "var(--emerald)", color: "#F7F4EE" }}
+            style={{
+              background: "var(--emerald)",
+              color: "#F7F4EE",
+              opacity: ready ? 1 : 0.4,
+              cursor: ready ? "pointer" : "not-allowed",
+            }}
           >
             Add to Closet ✓
           </button>
@@ -713,29 +951,66 @@ function ChannelA({
 
 // ─── Channel B: Tag Scanner ───────────────────────────────────────────────────
 
+// True when the scan read at least one detail that only a label carries.
+// Brand alone does not count: the model can read it off a logo on the garment.
+function hasTagDetails(result: TagScanResponse): boolean {
+  const x = result.extracted;
+  if (!x) return false;
+  const filled = (v: string | null | undefined) => {
+    const s = (v || "").trim().toLowerCase();
+    return s !== "" && s !== "n/a" && s !== "unknown" && s !== "null" && s !== "none";
+  };
+  return [x.reference, x.rn_number, x.barcode, x.composition, x.size_raw, x.country].some(filled);
+}
+
 function ChannelB({
   onAddItem,
   onLog,
+  onUseCamera,
+  defaultUnits,
 }: {
-  onAddItem: (item: Partial<ClosetItem>) => void;
+  onAddItem: (
+    item: Partial<ClosetItem>,
+    imageUrl?: string,
+    meta?: AddMeta
+  ) => void;
   onLog: (method: string, exc: string, detail: string) => void;
+  onUseCamera?: () => void;
+  defaultUnits?: SizeUnits;
 }) {
+  const [units, setUnits] = useState<SizeUnits>(() => readSizeUnits(defaultUnits || "imperial"));
+  const changeUnits = (u: SizeUnits) => {
+    setUnits(u);
+    saveSizeUnits(u);
+  };
   const [phase, setPhase] = useState<"idle" | "loading" | "result" | "done">("idle");
   const [preview, setPreview] = useState<string | null>(null);
   const [result, setResult] = useState<TagScanResponse | null>(null);
   const [message, setMessage] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const cls = result && result.classification ? result.classification : null;
+  const choice = useCategoryChoice(cls ? cls.category : null, cls ? cls.sub_category : null);
+  const { category, subCategory, ready } = choice;
+  // The label rarely prints the garment type; anything not read from it is low confidence.
+  const lowConfidence = !!cls && !!choice.aiCategory && !choice.overridden && cls.category_source !== "label";
+  const sizeInfo = describeSize(result ? result.extracted : null, category, units);
+  // The server says "not_a_tag" first; the label-details check stays as a safety net.
+  const notATag =
+    !!result &&
+    result.status !== "unreadable" &&
+    ((result.status as string) === "not_a_tag" || !hasTagDetails(result));
 
   const handleFile = useCallback(
     async (file: File) => {
       const objectUrl = URL.createObjectURL(file);
       setPreview(objectUrl);
+      choice.reset();
       setPhase("loading");
       setMessage("Reading tag…");
 
       try {
         const { base64, mediaType } = await compressImage(file);
-        const res = await fetch("/api/tag-scan", {
+        const res = await authFetch("/api/tag-scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -745,12 +1020,28 @@ function ChannelB({
         });
 
         const data: TagScanResponse = await res.json();
+
+        // Errors from the access gate (daily limit, bad request) carry only an
+        // "error" field. Show them in the existing red error box.
+        if (!res.ok && !data.status) {
+          const errText = (data as any).error || "Scan failed — try again.";
+          setResult({ status: "unreadable", message: errText } as TagScanResponse);
+          setMessage(errText);
+          setPhase("result");
+          onLog("tag_scan", "API_ERROR", errText);
+          return;
+        }
+
         setResult(data);
         setMessage(data.message || "Scan completed, but the result was unexpectedly empty — try again.");
         setPhase("result");
 
         if (data.status === "unreadable") {
           onLog("tag_scan", "OCR_LOW_CONFIDENCE", data.message);
+        } else if ((data.status as string) === "not_a_tag") {
+          onLog("tag_scan", "NOT_A_TAG", "AI says the photo is not a clothing tag");
+        } else if (!hasTagDetails(data)) {
+          onLog("tag_scan", "NOT_A_TAG", "Scan returned no label details (reference, RN, barcode, composition, size, country)");
         }
       } catch (err: any) {
         setMessage("Scan failed — try better lighting or a closer shot.");
@@ -769,12 +1060,24 @@ function ChannelB({
       onLog("tag_scan", "MISSING_CLASSIFICATION", "confirmAdd called with no classification data");
       return;
     }
+    if (notATag || !ready) return;
+    if (choice.changedFromAi) {
+      track("category_changed_before_save", {
+        channel: "tag",
+        from_category: choice.aiCategory,
+        from_type: choice.aiSub.slice(0, 60),
+        to_category: category,
+        to_type: subCategory,
+      });
+    }
     const c = result.classification;
     onAddItem({
-      name: c.name || c.sub_category + " (Tag Scan)",
-      category: c.category,
-      sub_category: c.sub_category,
-      sub_category_confidence: c.sub_category_confidence,
+      name: choice.changedFromAi
+        ? nameFromType(result.extracted && result.extracted.brand, c.colors, subCategory)
+        : c.name || subCategory + " (Tag Scan)",
+      category: category,
+      sub_category: subCategory,
+      sub_category_confidence: choice.overridden ? "high" : c.sub_category_confidence,
       colors: c.colors,
       pattern: c.pattern,
       fit: c.fit,
@@ -782,12 +1085,14 @@ function ChannelB({
       material: c.material || (result.extracted && result.extracted.composition) || "",
       source_signals: ["tag_scan"],
       badge: "Digitized via Tag",
-    });
+      ...sizeFieldsFromTag(result.extracted, category),
+    }, undefined, { raw: result });
     setPhase("done");
     setTimeout(() => {
       setPhase("idle");
       setPreview(null);
       setResult(null);
+      choice.reset();
       setMessage("");
     }, 2000);
   };
@@ -796,6 +1101,7 @@ function ChannelB({
     setPhase("idle");
     setPreview(null);
     setResult(null);
+    choice.reset();
     setMessage("");
   };
 
@@ -916,6 +1222,36 @@ function ChannelB({
                 <RotateCcw size={10} /> Try again
               </button>
             </div>
+          ) : notATag ? (
+            <div
+              className="rounded-2xl p-4"
+              style={{ background: "#FFFBEB", border: "1px solid #FDE68A" }}
+            >
+              <p className="text-sm font-medium" style={{ color: "var(--ink)" }}>
+                This doesn't look like a clothing tag.
+              </p>
+              <p className="text-xs mt-1" style={{ color: "var(--mid-grey)" }}>
+                Tag Scan reads the label inside the garment. To add the item from a photo of it, use Camera.
+              </p>
+              <div className="flex items-center gap-4 mt-3">
+                {onUseCamera && (
+                  <button
+                    onClick={onUseCamera}
+                    className="px-4 py-2 rounded-xl text-xs font-medium"
+                    style={{ background: "var(--emerald)", color: "#F7F4EE" }}
+                  >
+                    Use Camera instead
+                  </button>
+                )}
+                <button
+                  onClick={reset}
+                  className="flex items-center gap-1 text-xs"
+                  style={{ color: "var(--mid-grey)" }}
+                >
+                  <RotateCcw size={10} /> Scan a tag
+                </button>
+              </div>
+            </div>
           ) : (
             <>
               <div
@@ -950,7 +1286,7 @@ function ChannelB({
                       ["Reference", result.extracted.reference],
                       ["Composition", result.extracted.composition],
                       ["Country", result.extracted.country],
-                      ["Size", result.extracted.size_raw + " → " + result.extracted.size_decoded],
+                      ["Size", sizeInfo.main],
                     ]
                       .filter((pair) => pair[1])
                       .map((pair) => (
@@ -961,6 +1297,41 @@ function ChannelB({
                           </span>
                         </div>
                       ))}
+                    {sizeInfo.also && (
+                      <p className="text-right" style={{ color: "var(--mid-grey)", fontSize: 11 }}>
+                        Also: {sizeInfo.also}
+                      </p>
+                    )}
+                    {sizeInfo.fits && (
+                      <div className="flex justify-between items-center gap-3 text-xs">
+                        <span style={{ color: "var(--mid-grey)" }}>Fits</span>
+                        <span className="flex items-center gap-2 text-right">
+                          <span className="font-medium" style={{ color: "var(--ink)" }}>
+                            {sizeInfo.fits}
+                          </span>
+                          <span
+                            className="flex rounded-full overflow-hidden shrink-0"
+                            style={{ border: "1px solid var(--warm-grey)" }}
+                          >
+                            {(["metric", "imperial"] as SizeUnits[]).map((u) => (
+                              <button
+                                key={u}
+                                type="button"
+                                aria-pressed={units === u}
+                                onClick={() => changeUnits(u)}
+                                className="px-2 py-0.5"
+                                style={{
+                                  background: units === u ? "var(--emerald)" : "white",
+                                  color: units === u ? "#F7F4EE" : "var(--mid-grey)",
+                                }}
+                              >
+                                {u === "metric" ? "cm" : "in"}
+                              </button>
+                            ))}
+                          </span>
+                        </span>
+                      </div>
+                    )}
                     {result.decoded && result.decoded.color_from_ref && (
                       <div className="flex justify-between text-xs">
                         <span style={{ color: "var(--mid-grey)" }}>Color (from ref)</span>
@@ -978,7 +1349,7 @@ function ChannelB({
                       Classification
                     </p>
                     {[
-                      ["Category", result.classification.category + " → " + result.classification.sub_category],
+                      ["Category", (category || "—") + " → " + (subCategory || "—")],
                       ["Colors", result.classification.colors ? result.classification.colors.join(", ") : ""],
                       ["Pattern", result.classification.pattern],
                       ["Fit", result.classification.fit || "—"],
@@ -1011,10 +1382,18 @@ function ChannelB({
                 )}
               </div>
 
+              {result.classification && <ConfirmCategory choice={choice} lowConfidence={lowConfidence} />}
+
               <button
                 onClick={confirmAdd}
+                disabled={!!result.classification && !ready}
                 className="w-full py-3 rounded-xl text-sm font-medium"
-                style={{ background: "var(--emerald)", color: "#F7F4EE" }}
+                style={{
+                  background: "var(--emerald)",
+                  color: "#F7F4EE",
+                  opacity: !result.classification || ready ? 1 : 0.4,
+                  cursor: !result.classification || ready ? "pointer" : "not-allowed",
+                }}
               >
                 Add to Closet ✓
               </button>
@@ -1221,7 +1600,7 @@ function ChannelD({
     const fallbackName = selectedSub + " (" + (form.colors[0] || (selectedCat ? selectedCat.category : "Item")) + ")";
     onAddItem({
       name: form.name || fallbackName,
-      category: selectedCat ? selectedCat.category : "Top",
+      category: selectedCat ? selectedCat.category : "",
       sub_category: selectedSub,
       sub_category_confidence: "high",
       colors: form.colors.length > 0 ? form.colors : ["Black"],
@@ -1420,85 +1799,156 @@ function ChannelD({
 
 // ─── Closet Grid ──────────────────────────────────────────────────────────────
 
-function ClosetGrid({ items }: { items: ClosetItem[] }) {
-  const [filter, setFilter] = useState("All");
+function ClosetGrid({
+  items,
+  photoUrls,
+  loadPhoto,
+  saveState,
+  onRemove,
+  onReclassify,
+  onSaveSize,
+  shopsFor,
+  defaultUnits,
+}: {
+  items: ClosetItem[];
+  photoUrls: Record<string, string>;
+  loadPhoto: (id: string) => void;
+  saveState: Record<string, "saving" | "failed">;
+  onRemove: (item: ClosetItem) => Promise<boolean>;
+  onReclassify: (item: ClosetItem, category: string, subCategory: string) => Promise<ClosetItem>;
+  onSaveSize: (
+    item: ClosetItem,
+    size: { printed: string | null; system: string | null },
+    fit: FitCm
+  ) => Promise<ClosetItem>;
+  shopsFor: string | null;
+  defaultUnits?: SizeUnits;
+}) {
   const [selected, setSelected] = useState<ClosetItem | null>(null);
+  const [units, setUnits] = useState<SizeUnits>(() => readSizeUnits(defaultUnits || "imperial"));
+  const changeUnits = (u: SizeUnits) => {
+    setUnits(u);
+    saveSizeUnits(u);
+  };
+  const [changingType, setChangingType] = useState(false);
+  const [notice, setNotice] = useState("");
 
-  const uniqueCats = Array.from(new Set(items.map((i) => i.category)));
-  const allCats = ["All"].concat(uniqueCats);
-  const shown = filter === "All" ? items : items.filter((i) => i.category === filter);
+  // The "Moved to <folder>" confirmation disappears after a moment.
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(""), 2500);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  // Saves a new type, closes the item so its new folder is visible, confirms.
+  const saveType = async (category: string, subCategory: string) => {
+    if (!selected) return;
+    const updated = await onReclassify(selected, category, subCategory);
+    setChangingType(false);
+    setSelected(null);
+    setNotice("Moved to " + bucketFor(updated));
+  };
+  // Always opens on "By category"; the choice is not remembered (trial P4).
+  const [view, setView] = useState<ClosetView>("category");
+  const [openBucket, setOpenBucket] = useState<Bucket | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState(false);
+
+  // Each newly opened item starts without a pending "remove?" question.
+  useEffect(() => {
+    setConfirmRemove(false);
+    setChangingType(false);
+  }, [selected]);
+
+  // Opening an item fetches its full-size photo (the grid only loads thumbnails).
+  useEffect(() => {
+    if (selected) loadPhoto(selected.id);
+  }, [selected, loadPhoto]);
+
+  const groups = useMemo(
+    () =>
+      BUCKETS.map((bucket) => ({
+        bucket,
+        list: items.filter((i) => bucketOf(i.category, i.sub_category, i.name) === bucket),
+      })).filter((g) => g.list.length > 0),
+    [items]
+  );
+  const openGroup = openBucket ? groups.find((g) => g.bucket === openBucket) || null : null;
+
+  const renderCard = (item: ClosetItem) => <ItemTile key={item.id} item={item} onSelect={setSelected} />;
+
+  // A folder: a small collage of its first items, the bucket name and a count.
+  const renderFolder = (g: { bucket: Bucket; list: ClosetItem[] }) => {
+    const preview = g.list.slice(0, 4);
+    return (
+      <button
+        key={g.bucket}
+        onClick={() => setOpenBucket(g.bucket)}
+        className="text-left rounded-2xl overflow-hidden transition-all"
+        style={{ background: "white", border: "1px solid var(--warm-grey)" }}
+      >
+        <div className="grid grid-cols-2 gap-0.5 p-1.5" style={{ background: "var(--faint)" }}>
+          {[0, 1, 2, 3].map((n) => {
+            const it = preview[n];
+            if (!it) {
+              return (
+                <div key={n} className="rounded-lg" style={{ aspectRatio: "1 / 1", background: "rgba(0,0,0,0.03)" }} />
+              );
+            }
+            const color = it.colors[0] ? COLOR_HEX[it.colors[0]] || "#9CA3AF" : "#9CA3AF";
+            return it.imageUrl ? (
+              <img
+                key={n}
+                src={it.imageUrl}
+                alt=""
+                className="w-full rounded-lg object-cover"
+                style={{ aspectRatio: "1 / 1" }}
+              />
+            ) : (
+              <div
+                key={n}
+                className="w-full rounded-lg flex items-center justify-center"
+                style={{ aspectRatio: "1 / 1", background: color + "22", fontSize: 22 }}
+              >
+                {emojiFor(it.category, it.sub_category, it.name)}
+              </div>
+            );
+          })}
+        </div>
+        <div className="p-3">
+          <p className="serif text-base" style={{ color: "var(--emerald)" }}>
+            {bucketLabel(g.bucket)}
+          </p>
+          <p className="text-xs" style={{ color: "var(--mid-grey)" }}>
+            {g.list.length} {g.list.length === 1 ? "item" : "items"}
+          </p>
+        </div>
+      </button>
+    );
+  };
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: "none" }}>
-        {allCats.map((c) => (
-          <button
-            key={c}
-            onClick={() => setFilter(c)}
-            className="flex-shrink-0 text-xs px-3 py-1.5 rounded-full transition-all"
-            style={
-              filter === c
-                ? { background: "var(--emerald)", color: "#F7F4EE" }
-                : { background: "white", border: "1px solid var(--warm-grey)", color: "var(--mid-grey)" }
-            }
-          >
-            {c} ({c === "All" ? items.length : items.filter((i) => i.category === c).length})
-          </button>
-        ))}
+      <div className="flex items-center justify-between">
+        <ClosetViewToggle value={view} onChange={setView} />
+        <span className="text-xs" style={{ color: "var(--mid-grey)" }}>
+          {items.length} items
+        </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {shown.map((item) => {
-          const color = item.colors[0] ? COLOR_HEX[item.colors[0]] || "#9CA3AF" : "#9CA3AF";
-          const badgeStyle = getBadgeStyle(item.badge);
-          return (
-            <button
-              key={item.id}
-              onClick={() => setSelected(item)}
-              className="text-left rounded-2xl overflow-hidden transition-all"
-              style={{ background: "white", border: "1px solid var(--warm-grey)" }}
-            >
-              {item.imageUrl ? (
-                <img src={item.imageUrl} alt={item.name} className="w-full object-cover" style={{ height: 140 }} />
-              ) : (
-                <div
-                  className="w-full flex items-center justify-center"
-                  style={{ height: 140, background: color + "15", fontSize: 48 }}
-                >
-                  {CATEGORY_ICONS[item.category] || "👗"}
-                </div>
-              )}
-              <div className="p-3">
-                <p className="text-xs font-medium truncate" style={{ color: "var(--ink)" }}>
-                  {item.name}
-                </p>
-                <p className="text-xs mt-0.5" style={{ color: "var(--mid-grey)" }}>
-                  {item.brand}
-                </p>
-                <div className="flex flex-wrap gap-1 mt-1.5">
-                  {item.colors.map((c) => (
-                    <span
-                      key={c}
-                      className="w-3 h-3 rounded-full border"
-                      style={{ background: COLOR_HEX[c] || "#ccc", borderColor: "var(--warm-grey)" }}
-                      title={c}
-                    />
-                  ))}
-                </div>
-                <span className="text-xs px-1.5 py-0.5 rounded-full mt-1.5 inline-block" style={badgeStyle as any}>
-                  {item.badge}
-                </span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {shown.length === 0 && (
+      {items.length === 0 && (
         <div className="text-center py-12" style={{ color: "var(--mid-grey)" }}>
           <Layers size={28} className="mx-auto mb-2 opacity-30" />
-          <p className="text-sm">No items in this category yet</p>
+          <p className="text-sm">Your closet is empty so far. Use Add to bring in your first piece.</p>
         </div>
+      )}
+
+      {view === "category" && (
+        <ClosetFolders items={items} shopsFor={shopsFor} onSelect={setSelected} />
+      )}
+
+      {items.length > 0 && view === "all" && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{items.map(renderCard)}</div>
       )}
 
       {selected && (
@@ -1518,7 +1968,7 @@ function ClosetGrid({ items }: { items: ClosetItem[] }) {
             </button>
             {selected.imageUrl ? (
               <img
-                src={selected.imageUrl}
+                src={photoUrls[selected.id] || selected.imageUrl}
                 alt={selected.name}
                 className="w-full rounded-2xl object-cover mb-4"
                 style={{ height: 200 }}
@@ -1528,7 +1978,7 @@ function ClosetGrid({ items }: { items: ClosetItem[] }) {
                 className="w-full rounded-2xl flex items-center justify-center mb-4"
                 style={{ height: 160, background: "var(--faint)", fontSize: 64 }}
               >
-                {CATEGORY_ICONS[selected.category] || "👗"}
+                {emojiFor(selected.category, selected.sub_category, selected.name)}
               </div>
             )}
             <h3 className="serif text-xl" style={{ color: "var(--emerald)" }}>
@@ -1560,6 +2010,16 @@ function ClosetGrid({ items }: { items: ClosetItem[] }) {
                 </div>
               ))}
             </div>
+            <ItemSizeSection
+              item={selected}
+              units={units}
+              onUnitsChange={changeUnits}
+              canEdit={!saveState[selected.id]}
+              onSave={async (size, fit) => {
+                const updated = await onSaveSize(selected, size, fit);
+                setSelected(updated);
+              }}
+            />
             <div className="mt-3 flex flex-wrap gap-1">
               {selected.source_signals.map((s) => (
                 <span
@@ -1574,7 +2034,89 @@ function ClosetGrid({ items }: { items: ClosetItem[] }) {
             <p className="text-xs mt-3" style={{ color: "var(--mid-grey)" }}>
               Added {new Date(selected.addedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
             </p>
+            <div className="mt-4">
+              {saveState[selected.id] ? (
+                <p className="text-xs" style={{ color: "var(--mid-grey)" }}>
+                  You can change the type once this item is saved.
+                </p>
+              ) : (
+                <button
+                  onClick={() => setChangingType(true)}
+                  className="w-full text-sm py-2.5 rounded-xl"
+                  style={{ background: "white", border: "1px solid var(--warm-grey)", color: "var(--emerald)" }}
+                >
+                  Change type
+                </button>
+              )}
+            </div>
+            <div className="mt-6 pt-4" style={{ borderTop: "1px solid var(--warm-grey)" }}>
+              {confirmRemove ? (
+                <div className="space-y-2">
+                  <p className="text-xs" style={{ color: "var(--ink)" }}>
+                    Remove this item from your closet?
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => setConfirmRemove(false)}
+                      disabled={removing}
+                      className="flex-1 text-xs py-2 rounded-xl"
+                      style={{ border: "1px solid var(--warm-grey)", color: "var(--mid-grey)" }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={async () => {
+                        setRemoving(true);
+                        const removed = await onRemove(selected);
+                        setRemoving(false);
+                        if (removed) {
+                          setConfirmRemove(false);
+                          setSelected(null);
+                        }
+                      }}
+                      disabled={removing}
+                      className="flex-1 text-xs py-2 rounded-xl"
+                      style={{ background: "#B91C1C", color: "white" }}
+                    >
+                      {removing ? "Removing…" : "Remove"}
+                    </button>
+                  </div>
+                </div>
+              ) : saveState[selected.id] === "saving" ? (
+                <p className="text-xs" style={{ color: "var(--mid-grey)" }}>
+                  Saving… you can remove this item once it is saved.
+                </p>
+              ) : (
+                <button
+                  onClick={() => setConfirmRemove(true)}
+                  className="text-xs underline"
+                  style={{ color: "#B91C1C" }}
+                >
+                  Remove from closet
+                </button>
+              )}
+            </div>
           </div>
+        </div>
+      )}
+
+      {selected && changingType && (
+        <ChangeTypeSheet
+          item={selected}
+          options={MANUAL_CATEGORIES}
+          icons={CATEGORY_ICONS}
+          onSave={saveType}
+          onCancel={() => setChangingType(false)}
+        />
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="fixed left-1/2 bottom-6 -translate-x-1/2 px-4 py-2.5 rounded-xl text-sm shadow-lg fade-in"
+          style={{ background: "var(--emerald)", color: "white", zIndex: 70 }}
+        >
+          {notice}
         </div>
       )}
     </div>
@@ -1583,23 +2125,93 @@ function ClosetGrid({ items }: { items: ClosetItem[] }) {
 
 // ─── Stylist Chat ─────────────────────────────────────────────────────────────
 
+// One outfit option drawn as a board of the user's own pieces. Items the user
+// does not own yet appear as dashed "to add" tiles.
+function OutfitBoard({ outfit, byId }: { outfit: Outfit; byId: Map<string, ClosetItem> }) {
+  const pieces = outfit.itemIds
+    .map((id) => byId.get(id))
+    .filter((i): i is ClosetItem => Boolean(i))
+    .sort(
+      (a, b) =>
+        BUCKETS.indexOf(bucketOf(a.category, a.sub_category, a.name)) -
+        BUCKETS.indexOf(bucketOf(b.category, b.sub_category, b.name))
+    );
+  if (pieces.length === 0 && outfit.missing.length === 0) return null;
+  return (
+    <div className="rounded-2xl p-3 fade-in" style={{ background: "white", border: "1px solid var(--warm-grey)" }}>
+      <p className="serif text-base" style={{ color: "var(--emerald)" }}>
+        {outfit.title}
+      </p>
+      {outfit.note && (
+        <p className="text-xs mt-0.5 mb-2.5" style={{ color: "var(--mid-grey)" }}>
+          {outfit.note}
+        </p>
+      )}
+      <div className="grid grid-cols-3 gap-2">
+        {pieces.map((item) => {
+          const color = item.colors[0] ? COLOR_HEX[item.colors[0]] || "#9CA3AF" : "#9CA3AF";
+          return (
+            <div key={item.id}>
+              {item.imageUrl ? (
+                <img
+                  src={item.imageUrl}
+                  alt={item.name}
+                  className="w-full rounded-xl object-cover"
+                  style={{ aspectRatio: "1 / 1" }}
+                />
+              ) : (
+                <div
+                  className="w-full rounded-xl flex items-center justify-center"
+                  style={{ aspectRatio: "1 / 1", background: color + "22", fontSize: 34 }}
+                >
+                  {emojiFor(item.category, item.sub_category, item.name)}
+                </div>
+              )}
+              <p className="text-xs mt-1 truncate" style={{ color: "var(--ink)" }}>
+                {item.name}
+              </p>
+            </div>
+          );
+        })}
+        {outfit.missing.map((label) => (
+          <div key={label}>
+            <div
+              className="w-full rounded-xl flex items-center justify-center text-center px-2"
+              style={{
+                aspectRatio: "1 / 1",
+                border: "1.5px dashed var(--warm-grey)",
+                color: "var(--mid-grey)",
+                fontSize: 11,
+              }}
+            >
+              {label}
+            </div>
+            <p className="text-xs mt-1" style={{ color: "var(--mid-grey)" }}>
+              To add
+            </p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function StylistChat({ items }: { items: ClosetItem[] }) {
-  const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string }[]>([
+  const byId = useMemo(() => new Map(items.map((i) => [i.id, i] as [string, ClosetItem])), [items]);
+  const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string; outfits?: Outfit[] }[]>([
     {
       role: "assistant",
       content:
-        "Good to meet you. I've looked through your " +
-        items.length +
-        " pieces — you've got a strong neutral foundation to work with. What are you dressing for?",
+        items.length === 0
+          ? "Good to meet you. Your closet is empty so far — add a few pieces and I'll start styling with them. What are you dressing for?"
+          : "Good to meet you. I've looked through your " +
+            items.length +
+            " pieces — you've got a strong neutral foundation to work with. What are you dressing for?",
     },
   ]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
-
-  const closetContext = items
-    .map((i) => "- " + i.name + " (" + i.category + ", " + i.colors.join("/") + ", " + i.brand + ")")
-    .join("\n");
 
   const send = async () => {
     if (!input.trim() || loading) return;
@@ -1610,16 +2222,22 @@ function StylistChat({ items }: { items: ClosetItem[] }) {
     setLoading(true);
 
     try {
-      const res = await fetch("/api/chat", {
+      const res = await authFetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: newMessages,
-          closetContext: closetContext,
+          messages: newMessages.map((m) => ({ role: m.role, content: m.content })),
         }),
       });
       const data = await res.json();
-      setMessages((prev) => prev.concat([{ role: "assistant", content: data.message }]));
+      const reply: string = res.ok
+        ? data.message
+        : data.error || "I'm having trouble connecting — try again in a moment.";
+      const outfits: Outfit[] = res.ok && Array.isArray(data.outfits) ? data.outfits : [];
+      if (outfits.length > 0) track("recommendation_opened", { outfits: outfits.length });
+      setMessages((prev) =>
+        prev.concat([{ role: "assistant", content: reply || "Here are a few ideas.", outfits }])
+      );
     } catch {
       setMessages((prev) =>
         prev.concat([{ role: "assistant", content: "I'm having trouble connecting — try again in a moment." }])
@@ -1635,7 +2253,8 @@ function StylistChat({ items }: { items: ClosetItem[] }) {
     <div className="flex flex-col" style={{ height: "calc(100vh - 200px)", minHeight: 400 }}>
       <div className="flex-1 overflow-y-auto space-y-3 pb-4">
         {messages.map((m, i) => (
-          <div key={i} className={"flex " + (m.role === "user" ? "justify-end" : "gap-2.5") + " fade-in"}>
+          <div key={i} className="space-y-2.5">
+          <div className={"flex " + (m.role === "user" ? "justify-end" : "gap-2.5") + " fade-in"}>
             {m.role === "assistant" && (
               <div
                 className="w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center"
@@ -1659,6 +2278,14 @@ function StylistChat({ items }: { items: ClosetItem[] }) {
             >
               {m.content}
             </div>
+          </div>
+          {m.outfits && m.outfits.length > 0 && (
+            <div className="pl-10 space-y-2.5">
+              {m.outfits.map((o, k) => (
+                <OutfitBoard key={k} outfit={o} byId={byId} />
+              ))}
+            </div>
+          )}
           </div>
         ))}
         {loading && (
@@ -1812,39 +2439,309 @@ function Analytics({ items, logs }: { items: ClosetItem[]; logs: AdminLog[] }) {
 
 export default function App() {
   const [user, setUser] = useState<string | null>(null);
-  const [items, setItems] = useState<ClosetItem[]>(SEED_ITEMS);
+  const [userId, setUserId] = useState<string | null>(null);
+  // What the signed-in person should see before the closet: deletion screen,
+  // consent, intro questions, or the app itself.
+  const [gate, setGate] = useState<"loading" | "deleting" | "consent" | "onboarding" | "ready" | "error">("loading");
+  const [account, setAccount] = useState<AccountStatus | null>(null);
+  const [prof, setProf] = useState<ProfileResponse | null>(null);
+  const [editingAnswers, setEditingAnswers] = useState(false);
+  // Set when Settings opens one intro screen on its own (e.g. height & measurements).
+  const [editStep, setEditStep] = useState<OnboardingStep | undefined>(undefined);
+  // Opened from a password-reset email: ask for the new password first.
+  const [recovering, setRecovering] = useState(OPENED_FROM_RECOVERY_LINK);
+  const [items, setItems] = useState<ClosetItem[]>([]);
   const [logs, setLogs] = useState<AdminLog[]>([]);
   const [tab, setTab] = useState<Tab>("closet");
   const [channel, setChannel] = useState<Channel>("A");
+  const [authReady, setAuthReady] = useState(false);
+  const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
+  const [saveState, setSaveState] = useState<Record<string, "saving" | "failed">>({});
+  const [closetError, setClosetError] = useState("");
+  const pendingRef = useRef<Map<string, { item: ClosetItem; meta: AddMeta }>>(new Map());
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const saveFailLogRef = useRef<Map<string, string>>(new Map());
+  const photoInFlightRef = useRef<Set<string>>(new Set());
+  const loadPhoto = useCallback((id: string) => {
+    if (photoInFlightRef.current.has(id)) return;
+    photoInFlightRef.current.add(id);
+    getPhotoUrl(id)
+      .then((url) => {
+        if (url) setPhotoUrls((prev) => ({ ...prev, [id]: url }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        photoInFlightRef.current.delete(id);
+      });
+  }, []);
 
-  const addItem = (partial: Partial<ClosetItem>, imageUrl?: string) => {
-    setItems((prev) =>
-      [
-        {
-          id: genId(),
-          name: partial.name || "Item",
-          category: partial.category || "Top",
-          sub_category: partial.sub_category || "",
-          sub_category_confidence: partial.sub_category_confidence || "high",
-          colors: partial.colors || ["Black"],
-          pattern: partial.pattern || "Solid",
-          fit: partial.fit !== undefined ? partial.fit : null,
-          brand: partial.brand || "Unknown",
-          material: partial.material || "",
-          source_signals: partial.source_signals || ["manual"],
-          badge: partial.badge || "Manually Cataloged",
-          imageUrl: imageUrl,
-          addedAt: new Date().toISOString(),
-        },
-      ].concat(prev)
-    );
+  // The signed-in user comes from Supabase. When the session ends (sign-out or
+  // an expired login), clear everything held in memory so the next person who
+  // signs in on this browser never sees the previous user's closet.
+  useEffect(() => {
+    const displayName = (email?: string | null) =>
+      email ? email.split("@")[0] : null;
+
+    supabase.auth.getSession().then(({ data }) => {
+      setUser(displayName(data.session?.user.email));
+      setUserId(data.session?.user.id ?? null);
+      setAuthReady(true);
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") setRecovering(true);
+      setUser(displayName(session?.user.email));
+      setUserId(session?.user.id ?? null);
+      if (!session) {
+        setRecovering(false);
+        resetTracking();
+        setGate("loading");
+        setAccount(null);
+        setProf(null);
+        setEditingAnswers(false);
+        setItems([]);
+        setPhotoUrls({});
+        setSaveState({});
+        setClosetError("");
+        pendingRef.current.clear();
+        inFlightRef.current.clear();
+        saveFailLogRef.current.clear();
+        setLogs([]);
+        setTab("closet");
+        setChannel("A");
+      }
+    });
+
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  // Decide which screen a signed-in person sees first. The account route is
+  // the one route a locked (deleting) account can still use, so it goes first.
+  const loadGate = useCallback(async () => {
+    try {
+      const acc = await getAccount();
+      setAccount(acc);
+      if (acc.deletionRequestedAt) {
+        setGate("deleting");
+        return;
+      }
+      if (!acc.aiConsent) {
+        setGate("consent");
+        return;
+      }
+      const p = await getProfile();
+      setProf(p);
+      setGate(p.profile?.onboarding_completed_at ? "ready" : "onboarding");
+    } catch {
+      setGate("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!userId) return;
+    identify(userId);
+    track("session_start");
+    setGate("loading");
+    void loadGate();
+  }, [userId, loadGate]);
+
+  // Any route answering "account_deleting" sends the person to that screen.
+  useEffect(() => {
+    const onDeleting = () => void loadGate();
+    window.addEventListener(ACCOUNT_DELETING_EVENT, onDeleting);
+    return () => window.removeEventListener(ACCOUNT_DELETING_EVENT, onDeleting);
+  }, [loadGate]);
+
+  // Load the saved closet from the server once the person is through the gate.
+  useEffect(() => {
+    if (!user || gate !== "ready") return;
+    let cancelled = false;
+    setClosetError("");
+    loadCloset()
+      .then(({ items: loaded }) => {
+        if (cancelled) return;
+        const loadedIds = new Set(loaded.map((i) => i.id));
+        setItems((prev) => [
+          ...prev.filter((i) => pendingRef.current.has(i.id) && !loadedIds.has(i.id)),
+          ...loaded,
+        ]);
+      })
+      .catch(() => {
+        if (!cancelled) setClosetError("Couldn't load your saved closet. Please refresh the page.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, gate]);
+
+  // Ask before closing the tab while an item is still being saved.
+  useEffect(() => {
+    if (Object.keys(saveState).length === 0) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [saveState]);
+
+  // Saves one item to the server. Failed saves stay in memory with a Retry
+  // button, so the user never silently loses work.
+  const persist = async (item: ClosetItem, meta: AddMeta) => {
+    if (inFlightRef.current.has(item.id)) return; // already being saved
+    inFlightRef.current.add(item.id);
+    pendingRef.current.set(item.id, { item, meta });
+    setSaveState((prev) => ({ ...prev, [item.id]: "saving" }));
+    try {
+      await saveItem(item, meta);
+      track("item_saved", { channel: item.source_signals[0] || "manual" });
+      pendingRef.current.delete(item.id);
+      setSaveState((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      // The item is saved now, so its failure entry (if any) no longer counts.
+      const failLogId = saveFailLogRef.current.get(item.id);
+      if (failLogId) {
+        saveFailLogRef.current.delete(item.id);
+        setLogs((prev) => prev.filter((l) => l.id !== failLogId));
+      }
+    } catch (err: any) {
+      setSaveState((prev) => ({ ...prev, [item.id]: "failed" }));
+      // One entry per item, however many times a retry fails.
+      if (!saveFailLogRef.current.has(item.id)) {
+        const failLogId = addLog("save_item", "SAVE_FAILED", String(err?.message || "Save failed"));
+        saveFailLogRef.current.set(item.id, failLogId);
+      }
+    } finally {
+      inFlightRef.current.delete(item.id);
+    }
   };
 
-  const addLog = (method: string, exception: string, detail: string) => {
+  const retryUnsaved = () => {
+    pendingRef.current.forEach(({ item, meta }) => {
+      void persist(item, meta);
+    });
+  };
+
+  // Removes an item. A saved item is soft-deleted on the server first; an item
+  // that never saved is simply discarded. Returns whether the item is gone.
+  const removeItem = async (item: ClosetItem): Promise<boolean> => {
+    const unsaved = pendingRef.current.has(item.id);
+    if (unsaved && inFlightRef.current.has(item.id)) return false; // still saving
+    if (!unsaved) {
+      try {
+        await deleteItem(item.id);
+      } catch {
+        setClosetError("Couldn't remove the item. Please try again.");
+        setTimeout(() => setClosetError(""), 6000);
+        return false;
+      }
+    }
+    pendingRef.current.delete(item.id);
+    setSaveState((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    const failLogId = saveFailLogRef.current.get(item.id);
+    if (failLogId) {
+      saveFailLogRef.current.delete(item.id);
+      setLogs((prev) => prev.filter((l) => l.id !== failLogId));
+    }
+    setItems((prev) => prev.filter((i) => i.id !== item.id));
+    return true;
+  };
+
+  // Changes a saved item's category and type, then updates it in place so it
+  // moves to its new folder without a reload. Throws on failure.
+  const changeItemType = async (
+    item: ClosetItem,
+    category: string,
+    subCategory: string
+  ): Promise<ClosetItem> => {
+    const saved = await reclassifyItem(item.id, category, subCategory);
+    const updated: ClosetItem = {
+      ...item,
+      category: saved.category,
+      sub_category: saved.sub_category,
+      sub_category_confidence: "high",
+    };
+    setItems((prev) =>
+      prev.map((i) =>
+        i.id === item.id
+          ? { ...i, category: saved.category, sub_category: saved.sub_category, sub_category_confidence: "high" }
+          : i
+      )
+    );
+    track("item_reclassified", {
+      from_category: (item.category || "").slice(0, 40),
+      from_type: (item.sub_category || "").slice(0, 60),
+      to_category: saved.category,
+      to_type: saved.sub_category,
+    });
+    return updated;
+  };
+
+  // Saves the person's size correction and updates the item in the closet.
+  const changeItemSize = async (
+    item: ClosetItem,
+    size: { printed: string | null; system: string | null },
+    fit: FitCm
+  ): Promise<ClosetItem> => {
+    const saved = await updateItemSize(item.id, size, fit);
+    const updated: ClosetItem = { ...item, ...saved };
+    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, ...saved } : i)));
+    return updated;
+  };
+
+  const addItem = (partial: Partial<ClosetItem>, imageUrl?: string, meta?: AddMeta) => {
+    // Never invent a category: the add flows must supply one from the taxonomy.
+    const category = canonicalCategory(partial.category);
+    if (!category) {
+      addLog("add_item", "MISSING_CATEGORY", "addItem called without a valid category: " + JSON.stringify(partial.category ?? null));
+      return;
+    }
+    const item: ClosetItem = {
+      id: newItemId(),
+      name: partial.name || "Item",
+      category: category,
+      sub_category: partial.sub_category || "",
+      sub_category_confidence: partial.sub_category_confidence || "high",
+      colors: partial.colors || ["Black"],
+      pattern: partial.pattern || "Solid",
+      fit: partial.fit !== undefined ? partial.fit : null,
+      brand: partial.brand || "Unknown",
+      material: partial.material || "",
+      source_signals: partial.source_signals || ["manual"],
+      badge: partial.badge || "Manually Cataloged",
+      imageUrl: imageUrl,
+      addedAt: new Date().toISOString(),
+      // Only Tag Scan reads a size today; Camera and Manual items have none
+      // until the person adds one on the item card.
+      size: partial.size ?? null,
+      size_system: partial.size_system ?? null,
+      size_equivalents: partial.size_equivalents ?? null,
+      size_evidence: partial.size_evidence ?? null,
+      size_source: partial.size_source ?? null,
+      body_code_raw: partial.body_code_raw ?? null,
+      fit_height_cm: partial.fit_height_cm ?? null,
+      fit_chest_cm: partial.fit_chest_cm ?? null,
+      fit_waist_cm: partial.fit_waist_cm ?? null,
+      fit_hip_cm: partial.fit_hip_cm ?? null,
+      fit_source: partial.fit_source ?? null,
+    };
+    setItems((prev) => [item, ...prev]);
+    void persist(item, meta || {});
+  };
+
+  const addLog = (method: string, exception: string, detail: string): string => {
+    const logId = genLogId();
     setLogs((prev) =>
       [
         {
-          id: genLogId(),
+          id: logId,
           ts: new Date().toISOString(),
           method: method,
           exception: exception,
@@ -1852,9 +2749,71 @@ export default function App() {
         },
       ].concat(prev)
     );
+    return logId;
   };
 
-  if (!user) return <OnboardScreen onEnter={setUser} />;
+  if (!authReady) {
+    return <div className="min-h-screen" style={{ background: "#1A3028" }} />;
+  }
+  if (!user) return <LoginScreen />;
+
+  if (recovering) {
+    return (
+      <SetNewPassword
+        onDone={() => {
+          track("password_changed", { via: "reset_link" });
+          setRecovering(false);
+        }}
+      />
+    );
+  }
+
+  const signOut = () => void supabase.auth.signOut();
+
+  if (gate === "loading") {
+    return <div className="min-h-screen" style={{ background: "var(--parchment)" }} />;
+  }
+  if (gate === "error") {
+    return (
+      <Page>
+        <Title sub="Check your connection and try again.">Couldn't load your account</Title>
+        <Primary onClick={() => { setGate("loading"); void loadGate(); }}>Try again</Primary>
+        <Secondary onClick={signOut}>Sign out</Secondary>
+      </Page>
+    );
+  }
+  if (gate === "deleting") {
+    return (
+      <DeletionPending
+        deleteOn={account?.deleteOn ?? null}
+        onCancelled={() => { setGate("loading"); void loadGate(); }}
+        onSignOut={signOut}
+      />
+    );
+  }
+  if (gate === "consent") {
+    return <ConsentScreen onDone={() => { setGate("loading"); void loadGate(); }} onSignOut={signOut} />;
+  }
+  if (gate === "onboarding" || editingAnswers) {
+    return (
+      <Onboarding
+        initial={prof?.profile ?? null}
+        initialMeasurements={prof?.measurements ?? null}
+        initialBodyConsent={prof?.bodyConsent === true}
+        editing={editingAnswers}
+        startStep={editingAnswers ? editStep : undefined}
+        onCancel={editingAnswers ? () => setEditingAnswers(false) : undefined}
+        onDone={() => {
+          setEditingAnswers(false);
+          setGate("loading");
+          void loadGate();
+        }}
+      />
+    );
+  }
+
+  const isAdmin = prof?.isAdmin === true;
+  const greetingName = prof?.profile?.first_name || user;
 
   const CHANNELS_CONFIG = [
     { id: "A" as Channel, label: "Camera", sub: "AI Vision QC", Icon: Camera },
@@ -1863,11 +2822,18 @@ export default function App() {
     { id: "D" as Channel, label: "Manual", sub: "Category picker", Icon: PenLine },
   ];
 
+  // The Logs tab is for the admin only (server-managed flag).
   const NAV = [
     { id: "closet" as Tab, label: "Closet", Icon: Grid3X3 },
     { id: "add" as Tab, label: "Add Item", Icon: Plus },
     { id: "stylist" as Tab, label: "Stylist", Icon: MessageCircle },
-    { id: "logs" as Tab, label: "Logs", Icon: Terminal },
+    ...(isAdmin
+      ? [
+          { id: "logs" as Tab, label: "Logs", Icon: Terminal },
+          { id: "requests" as Tab, label: "Requests", Icon: Users },
+        ]
+      : []),
+    { id: "settings" as Tab, label: "Settings", Icon: SettingsIcon },
   ];
 
   const PAGE: Record<Tab, { h: string; sub: string }> = {
@@ -1875,6 +2841,8 @@ export default function App() {
     add: { h: "Add an Item", sub: "Choose ingestion channel" },
     stylist: { h: "AI Stylist", sub: "Wardrobe intelligence" },
     logs: { h: "Admin Logs", sub: logs.length + " exception" + (logs.length !== 1 ? "s" : "") },
+    settings: { h: "Settings", sub: "Your account and answers" },
+    requests: { h: "Access requests", sub: "Waiting list — admin only" },
   };
 
   return (
@@ -1897,7 +2865,7 @@ export default function App() {
                 Digital Closet
               </span>
               <span className="text-xs ml-2" style={{ color: "var(--mid-grey)" }}>
-                — {user}
+                — {greetingName}
               </span>
             </div>
           </div>
@@ -1913,9 +2881,39 @@ export default function App() {
                 <span className="hidden sm:inline">{n.label}</span>
               </button>
             ))}
+            <button
+              onClick={() => supabase.auth.signOut()}
+              title="Sign out"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs transition-all"
+              style={{ color: "var(--mid-grey)" }}
+            >
+              <LogOut size={12} />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
           </nav>
         </div>
       </header>
+
+      {(closetError || Object.keys(saveState).length > 0) && (
+        <div className="max-w-2xl w-full mx-auto px-4 pt-3">
+          <div
+            className="rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-3"
+            style={{ background: "#FDF3E3", border: "1px solid #E8CFA0", color: "#6B4E16" }}
+          >
+            <span>
+              {closetError ||
+                (Object.values(saveState).includes("failed")
+                  ? "Some items are not saved yet — check your connection."
+                  : "Saving…")}
+            </span>
+            {!closetError && Object.values(saveState).includes("failed") && (
+              <button onClick={retryUnsaved} className="underline font-medium">
+                Retry
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-6 pb-8">
         <div className="mb-5">
@@ -1929,8 +2927,19 @@ export default function App() {
 
         {tab === "closet" && (
           <>
-            <Analytics items={items} logs={logs} />
-            <ClosetGrid items={items} />
+            {account && <InviteCard invites={account.invites} />}
+            {isAdmin && <Analytics items={items} logs={logs} />}
+            <ClosetGrid
+              items={items}
+              photoUrls={photoUrls}
+              loadPhoto={loadPhoto}
+              saveState={saveState}
+              onRemove={removeItem}
+              onReclassify={changeItemType}
+              onSaveSize={changeItemSize}
+              shopsFor={prof?.profile?.shops_for ?? null}
+              defaultUnits={prof?.measurements?.units}
+            />
           </>
         )}
 
@@ -1956,7 +2965,14 @@ export default function App() {
             </div>
             <div className="bg-white rounded-2xl p-4" style={{ border: "1px solid var(--warm-grey)" }}>
               {channel === "A" && <ChannelA onAddItem={addItem} onLog={addLog} />}
-              {channel === "B" && <ChannelB onAddItem={addItem} onLog={addLog} />}
+              {channel === "B" && (
+                <ChannelB
+                  onAddItem={addItem}
+                  onLog={addLog}
+                  onUseCamera={() => setChannel("A")}
+                  defaultUnits={prof?.measurements?.units}
+                />
+              )}
               {channel === "C" && <ChannelC onLog={addLog} />}
               {channel === "D" && <ChannelD onAddItem={addItem} />}
             </div>
@@ -1964,7 +2980,24 @@ export default function App() {
         )}
 
         {tab === "stylist" && <StylistChat items={items} />}
-        {tab === "logs" && <AdminLogs logs={logs} />}
+        {tab === "logs" && isAdmin && <AdminLogs logs={logs} />}
+        {tab === "requests" && isAdmin && <AccessRequests />}
+        {tab === "settings" && account && (
+          <Settings
+            account={account}
+            profile={prof?.profile ?? null}
+            measurements={prof?.measurements ?? null}
+            bodyConsent={prof?.bodyConsent === true}
+            onMeasurementsDeleted={() => void loadGate()}
+            onEditAnswers={(step) => {
+              setEditStep(step);
+              setEditingAnswers(true);
+            }}
+            onConsentWithdrawn={() => { setGate("loading"); void loadGate(); }}
+            onDeletionRequested={() => void supabase.auth.signOut()}
+            onSignOut={signOut}
+          />
+        )}
       </main>
 
       <nav
@@ -1975,7 +3008,7 @@ export default function App() {
           borderTop: "1px solid var(--warm-grey)",
         }}
       >
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid gap-1" style={{ gridTemplateColumns: "repeat(" + NAV.length + ", minmax(0, 1fr))" }}>
           {NAV.map((n) => (
             <button
               key={n.id}
