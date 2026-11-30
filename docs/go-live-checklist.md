@@ -16,7 +16,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 
 ## B. Production setup (in order)
 - [ ] New Supabase Pro project in a US region (the current production project "Digital Closet production" is in Tokyo, ap-northeast-1, and has no users).
-- [ ] Apply ALL migration files in supabase/migrations/ to the new project, in filename order, starting from 20261013130000_phase1_foundation.sql (13 files as of 2026-11-18, the last being 20261118150000_access_requests.sql). main never received phases 1, 2a, 2b, 3a and 3b, so nothing can be assumed to exist.
+- [ ] Apply ALL migration files in supabase/migrations/ to the new project, in filename order, starting from 20261013130000_phase1_foundation.sql (16 files as of 2026-11-30, the last being 20261130120000_batch_upload.sql). main never received phases 1, 2a, 2b, 3a and 3b, so nothing can be assumed to exist.
 - [ ] Run the preview test against production on an iPhone as well as a computer (invite sign-up, request access + approve + joined label, consent, intro questions, two-account check, delete + cancel, purge dry run) before any invite is sent.
 - [ ] Production environment variables in Vercel: own CRON_SECRET (separate from preview), own CONSENT_HASH_KEY (new, kept in the password manager; losing it makes archived consent unmatchable), Supabase URL and keys of the NEW project, Anthropic key with a spend limit, PostHog key for production.
 - [ ] Supabase Authentication > URL Configuration: Site URL and Redirect URLs for the production address (password reset links land there).
@@ -33,6 +33,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - [ ] Privacy policy and terms published on the domain (AI use, analytics, measurements, consent archive retention, waiting-list emails of non-users, subprocessors: Supabase, Vercel, Anthropic, Firecrawl, PostHog EU, email provider).
 - [ ] Waiting list: how long to keep emails of people who were declined or never joined (proposal: delete after 12 months; Sharon can delete any request at once today). The form says "we only use your email to send you an invite; ask us to remove it at any time": needs a support address once the domain exists.
 - [ ] Review the AI consent wording and the body measurements consent wording in the app.
+- [ ] Web pictures shown by link only (never stored on our servers): rights position for retailer, resale and brand photos; privacy of loading third-party pictures in the app (the user's phone contacts the source site, which sees the IP address). Name it in the privacy policy.
 - [ ] Apple Developer enrollment (individual or company decided first).
 - [ ] App Store privacy "nutrition label", demo login for Apple's reviewer, screenshots.
 - [ ] Sign in with Apple alongside Google (store requirement once Google sign-in exists).
@@ -72,10 +73,13 @@ Rules to confirm:
 - Check every link opens and has a picture before saving it
 - Videos (TikTok/Instagram reels): reference link only, never a picture source
 - Blocked: .ir domains and torob.com; never get around a site's anti-bot protection
+- Web pictures are shown by link to the source, never stored; weekly link check; icon fallback and "Picture no longer available — take a photo?" when a link breaks; pictures load without sending the referring page
+- Cost cap per item (decided 2026-11-30): max 5 Firecrawl credits + 2 small-model calls; plain page reads only (no question/JSON formats); cache and direct routes (e.g. Inditex barcode → product address) before any search; cost recorded per call in match_attempts.cost_usd
 Open questions:
 - Decided 2026-11-30: Tags mode does not ask for a garment photo; full design in docs/design/batch-upload.md
 - Lawyer: web images (retailer, resale, Instagram), other brands' photos, brand authenticity-code checks (Certilogo)
 - Do we keep step 5 at all?
+- REVISIT BEFORE GO-LIVE (Sharon 2026-11-30): how often the second, description-based search is needed, and how often the cost cap ends an item as "No picture found" when a second search might have found it. Measure on the preview test; if the share is material, raise the cap or change the search order.
 
 ## In progress (not yet tested on preview)
 - 2026-11-19: Closet "By category" view (Claude Code trial), branch trial/closet-buckets: 7 commits, type check + build pass, nothing under api/ or supabase/. Replaces the old Folders view. Puffer Jacket -> Coats, Blazer -> Jackets, unplaced items -> Needs review at the top. NOT browser-tested yet. Branch problem: it was created from phase3b-request-access (74df24e), which is 2 commits BEHIND phase3a-onboarding (missing bfb5d13 Joined label and 38f7fa4 country dropdown). Must take in phase3a-onboarding before the preview test, then the preview checklist in docs/claude-code-trial/bucket-view-brief.md incl. two-account check. Then fill the trial log.
@@ -99,6 +103,7 @@ Open questions:
 - 2026-11-17: Phase 2b accounts (invites, cap, deletion lock, purge with photo deletion, keyed-hash consent archive). Preview test passed.
 
 ## Testing notes
+- Before merging anything that touches supabase/ or api/: run scripts/rls-two-account-test.mjs and scripts/db-guards-test.mjs against DEV; both must pass in full. (Found 2026-11-30: 3 checks had been failing unnoticed since mid-November.)
 - Preview addresses are protected by Vercel: a private window or a phone must sign in to Vercel once (Sharon's usual method) before the app loads. This is not the app's login.
 - Normal browser windows share one app login; use a private window or a second browser (Edge) for the second test person.
 - After a new build, reload open windows with Ctrl+F5, or they keep running the old version.
