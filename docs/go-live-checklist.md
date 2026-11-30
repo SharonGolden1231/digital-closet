@@ -48,7 +48,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - Note for Sharon: in the Requests tab use Decline for a "no"; Delete removes the request and its email permanently (use it when someone asks to be removed).
 
 ## E. Product work still to ship before wave 1
-- [ ] Batch upload (tag + camera), perfect-fit flag, seconds-per-item tracking. Next: design proposal for Sharon before code.
+- [ ] Batch upload (tag + camera), perfect-fit flag, seconds-per-item tracking. Design approved 2026-11-30: docs/design/batch-upload.md.
 - [ ] Home screen looks from day one + always-on stylist chat.
 - [ ] Tag-to-picture search (after the lawyer answers on web images).
 - [ ] Recommendations from the real closet, "wear this", wear log, outfit feedback.
@@ -60,7 +60,7 @@ Search order when matching a tag to a product picture:
 1. Exact reference (model/fabric/colour; size removed), sold or out-of-stock pages count
 2. Same model, other fabric or wash
 3. Same brand, similar item found from the description – shown as "Similar style from [brand]"
-4. User's own garment photo, cleaned up (background removed)
+4. No match → "No picture found": take a photo of this item only, or save without a picture (Tags mode never asks for a garment photo otherwise)
 5. Other brand's similar item – hidden information for styling only, never shown as the item
 Rules to confirm:
 - Item data (reference, colour, size) always comes from the tag and photo, never from the picture
@@ -73,7 +73,7 @@ Rules to confirm:
 - Videos (TikTok/Instagram reels): reference link only, never a picture source
 - Blocked: .ir domains and torob.com; never get around a site's anti-bot protection
 Open questions:
-- Batch upload needs one photo of the whole garment (for step 4) – is it in the flow?
+- Decided 2026-11-30: Tags mode does not ask for a garment photo; full design in docs/design/batch-upload.md
 - Lawyer: web images (retailer, resale, Instagram), other brands' photos, brand authenticity-code checks (Certilogo)
 - Do we keep step 5 at all?
 
