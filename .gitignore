@@ -4,3 +4,7 @@ node_modules
 
 *.zip
 dist
+
+# label eval: saved model replies (text read from Sharon's own labels) and leftovers
+scripts/label-eval/raw-outputs*.json
+scripts/label-eval/baseline-opus-run1.json

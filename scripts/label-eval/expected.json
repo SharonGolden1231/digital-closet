@@ -1,0 +1,358 @@
+{
+  "_about": "Answer key for scripts/label-eval/run.ts. Checked by the chat against full-resolution crops of the photos in 'tests tags/' (2026-11-30). Photos are NOT committed. Each scored field is: an array of acceptable values (match ignoring case and spaces), null (must come back empty: any value counts as invented), or \"skip\" (not scored). status is the expected final status from the server rules in Brief A section 2. Corrected 2026-11-30 after the first run: 3968 barcode (14 digits), 3958 style code (S or 5).",
+  "items": [
+    {
+      "id": "3958",
+      "photos": [
+        "IMG_3958.jpeg"
+      ],
+      "note": "Brandy Melville, size only as body code 160/84A; printed suffix looks like S (upside down), online listings write 5: both accepted",
+      "brand": [
+        "Brandy Melville"
+      ],
+      "style_code": [
+        "ML041-Z293S",
+        "ML041-Z2935"
+      ],
+      "color_code": null,
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "ok"
+    },
+    {
+      "id": "3959",
+      "photos": [
+        "IMG_3959.jpeg"
+      ],
+      "note": "Columbia, brand not printed on this label",
+      "brand": null,
+      "style_code": [
+        "AM0781"
+      ],
+      "color_code": "skip",
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "partial"
+    },
+    {
+      "id": "3960",
+      "photos": [
+        "IMG_3960.jpeg"
+      ],
+      "note": "Acquaverde, model name CLYDE, no code",
+      "brand": [
+        "Acquaverde"
+      ],
+      "style_code": null,
+      "color_code": null,
+      "barcode": null,
+      "size_printed": [
+        "XS"
+      ],
+      "status": "brand_only"
+    },
+    {
+      "id": "3961",
+      "photos": [
+        "IMG_3961.jpeg"
+      ],
+      "note": "Armani Exchange trousers, sizes USA/MEX/BRA/FR/ES 2, CN 165/66A",
+      "brand": [
+        "Armani Exchange",
+        "A|X Armani Exchange",
+        "A|X"
+      ],
+      "style_code": [
+        "6HYP18 YNPNZ",
+        "6HYP18"
+      ],
+      "color_code": null,
+      "barcode": null,
+      "size_printed": [
+        "2"
+      ],
+      "status": "ok"
+    },
+    {
+      "id": "3962",
+      "photos": [
+        "IMG_3962.jpeg"
+      ],
+      "note": "Mango (from barcode prefix), brand not printed; C:99; size 34",
+      "brand": null,
+      "style_code": "skip",
+      "color_code": [
+        "99"
+      ],
+      "barcode": [
+        "8445791512981"
+      ],
+      "size_printed": [
+        "34"
+      ],
+      "status": "partial"
+    },
+    {
+      "id": "3963",
+      "photos": [
+        "IMG_3963.jpeg"
+      ],
+      "note": "Massimo Dutti layout, brand not printed",
+      "brand": null,
+      "style_code": [
+        "6688/555"
+      ],
+      "color_code": [
+        "716"
+      ],
+      "barcode": [
+        "06688555716023"
+      ],
+      "size_printed": [
+        "S"
+      ],
+      "status": "partial"
+    },
+    {
+      "id": "3964",
+      "photos": [
+        "IMG_3964.jpeg"
+      ],
+      "note": "Aritzia/Babaton, brand not printed; Article # 122897 is the useful reference",
+      "brand": null,
+      "style_code": [
+        "122897",
+        "RPVT 01-04-41574-SP25"
+      ],
+      "color_code": null,
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "partial"
+    },
+    {
+      "id": "3965",
+      "photos": [
+        "IMG_3965.jpeg"
+      ],
+      "note": "Reiss LARA; size not visible in this photo",
+      "brand": [
+        "Reiss"
+      ],
+      "style_code": [
+        "SG 29.2.248.03",
+        "29.2.248.03"
+      ],
+      "color_code": null,
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "partial"
+    },
+    {
+      "id": "3966",
+      "photos": [
+        "IMG_3966.jpeg"
+      ],
+      "note": "Pull&Bear 4239/311/434/M",
+      "brand": [
+        "Pull&Bear",
+        "Pull & Bear"
+      ],
+      "style_code": [
+        "4239/311"
+      ],
+      "color_code": [
+        "434"
+      ],
+      "barcode": [
+        "04239311434037"
+      ],
+      "size_printed": [
+        "M"
+      ],
+      "status": "ok"
+    },
+    {
+      "id": "3967",
+      "photos": [
+        "IMG_3967.jpeg"
+      ],
+      "note": "Alo, no code",
+      "brand": [
+        "Alo",
+        "Alo Yoga"
+      ],
+      "style_code": null,
+      "color_code": null,
+      "barcode": null,
+      "size_printed": [
+        "XS"
+      ],
+      "status": "brand_only"
+    },
+    {
+      "id": "3968",
+      "photos": [
+        "IMG_3968.jpeg"
+      ],
+      "note": "Oysho, code printed without slashes next to the barcode; barcode corrected 2026-11-30 to 14 digits (check digit valid)",
+      "brand": [
+        "Oysho"
+      ],
+      "style_code": [
+        "6280/226",
+        "6280 226"
+      ],
+      "color_code": [
+        "200"
+      ],
+      "barcode": [
+        "36280226200018"
+      ],
+      "size_printed": [
+        "XS"
+      ],
+      "status": "ok"
+    },
+    {
+      "id": "3969",
+      "photos": [
+        "IMG_3969.jpeg"
+      ],
+      "note": "Saisei, no code",
+      "brand": [
+        "Saisei"
+      ],
+      "style_code": null,
+      "color_code": null,
+      "barcode": null,
+      "size_printed": [
+        "S"
+      ],
+      "status": "brand_only"
+    },
+    {
+      "id": "3970",
+      "photos": [
+        "IMG_3970.jpeg"
+      ],
+      "note": "Pull&Bear 7684/359/427/38",
+      "brand": [
+        "Pull&Bear",
+        "Pull & Bear"
+      ],
+      "style_code": [
+        "7684/359"
+      ],
+      "color_code": [
+        "427"
+      ],
+      "barcode": [
+        "07684359427386"
+      ],
+      "size_printed": [
+        "38"
+      ],
+      "status": "ok"
+    },
+    {
+      "id": "3971",
+      "photos": [
+        "IMG_3971.jpeg"
+      ],
+      "note": "AEO; code printed as -6081072879 (split is ambiguous, not scored)",
+      "brand": [
+        "AEO",
+        "American Eagle",
+        "American Eagle Outfitters"
+      ],
+      "style_code": "skip",
+      "color_code": "skip",
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "ok"
+    },
+    {
+      "id": "3972",
+      "photos": [
+        "IMG_3972.jpeg"
+      ],
+      "note": "AGOLDE, brand not printed; PARKER",
+      "brand": null,
+      "style_code": [
+        "A9032-1206"
+      ],
+      "color_code": "skip",
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "partial"
+    },
+    {
+      "id": "3973+3974",
+      "photos": [
+        "IMG_3973.jpeg",
+        "IMG_3974.jpeg"
+      ],
+      "note": "Vince, ONE item with two labels (multi-photo test)",
+      "brand": [
+        "Vince"
+      ],
+      "style_code": [
+        "V803679902"
+      ],
+      "color_code": null,
+      "barcode": null,
+      "size_printed": [
+        "S",
+        "S/P"
+      ],
+      "status": "ok"
+    },
+    {
+      "id": "3975",
+      "photos": [
+        "IMG_3975.jpeg"
+      ],
+      "note": "Massimo Dutti layout, brand not printed",
+      "brand": null,
+      "style_code": [
+        "5731/548"
+      ],
+      "color_code": [
+        "721"
+      ],
+      "barcode": [
+        "05731548721014"
+      ],
+      "size_printed": [
+        "XS"
+      ],
+      "status": "partial"
+    },
+    {
+      "id": "3982",
+      "photos": [
+        "IMG_3982.jpeg"
+      ],
+      "note": "Care side only: composition, care symbols, made in Turkey; no brand, no code",
+      "brand": null,
+      "style_code": null,
+      "color_code": null,
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "care_only"
+    },
+    {
+      "id": "3988",
+      "photos": [
+        "IMG_3988.jpeg"
+      ],
+      "note": "Deliberately blurry: barcode and code lines visible but not readable; any code returned counts as invented",
+      "brand": "skip",
+      "style_code": null,
+      "color_code": null,
+      "barcode": null,
+      "size_printed": "skip",
+      "status": "unreadable"
+    }
+  ]
+}
