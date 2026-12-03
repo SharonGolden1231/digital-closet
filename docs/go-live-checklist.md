@@ -28,6 +28,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - [ ] Purge dry run on production after deploy; confirm the nightly job runs.
 - [ ] Rate limits on login and AI routes (request-access already limited to 5 per network per hour); backups on.
 - [ ] Old Tokyo production project: pause or delete after the new one is live (it holds no users).
+- [ ] Choose the Firecrawl plan before the pilot; set the real price per credit in the lookup cost constant (testing uses the free allowance and a placeholder $0.005/credit).
 
 ## C. Legal and store (with the lawyer)
 - [ ] Privacy policy and terms published on the domain (AI use, analytics, measurements, consent archive retention, waiting-list emails of non-users, subprocessors: Supabase, Vercel, Anthropic, Firecrawl, PostHog EU, email provider).
@@ -37,6 +38,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - [ ] Apple Developer enrollment (individual or company decided first).
 - [ ] App Store privacy "nutrition label", demo login for Apple's reviewer, screenshots.
 - [ ] Sign in with Apple alongside Google (store requirement once Google sign-in exists).
+- [ ] GS1 membership (GS1 Israel) for registry API brand lookup from barcodes: price it; not used in the pilot.
 
 ## D. Pilot operations
 - [ ] First wave size (release cap) and the rule for raising it (Sharon approves).
@@ -54,6 +56,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - [ ] Tag-to-picture search (after the lawyer answers on web images).
 - [ ] Recommendations from the real closet, "wear this", wear log, outfit feedback.
 - [ ] iPhone app wrapper (Capacitor) and TestFlight build.
+- [ ] Not-a-tag → Use Camera must carry the same photo into the camera flow (found in the 2026-11-30 preview test).
 
 ## F. Tag lookup – picture-matching logic (decide before go-live: keep / change)
 Status: proposed in the tag lookup test (2026-11-29), not built, not approved.
@@ -74,12 +77,16 @@ Rules to confirm:
 - Videos (TikTok/Instagram reels): reference link only, never a picture source
 - Blocked: .ir domains and torob.com; never get around a site's anti-bot protection
 - Web pictures are shown by link to the source, never stored; weekly link check; icon fallback and "Picture no longer available — take a photo?" when a link breaks; pictures load without sending the referring page
-- Cost cap per item (decided 2026-11-30): max 5 Firecrawl credits + 2 small-model calls; plain page reads only (no question/JSON formats); cache and direct routes (e.g. Inditex barcode → product address) before any search; cost recorded per call in match_attempts.cost_usd
+- Cost cap per item (decided 2026-11-30): max 6 Firecrawl credits (was 5; raised 2026-12-03 so rule 9 and search 2 can both run) + 2 small-model calls; plain page reads only (no question/JSON formats); cache and direct routes (e.g. Inditex barcode → product address) before any search; cost recorded per call in match_attempts.cost_usd
+- Brand and category sources: label | product_page | user | guess; product page may fill brand and replace a guessed category only for exact / other colour / same model matches (decided 2026-11-30).
 Open questions:
 - Decided 2026-11-30: Tags mode does not ask for a garment photo; full design in docs/design/batch-upload.md
 - Lawyer: web images (retailer, resale, Instagram), other brands' photos, brand authenticity-code checks (Certilogo)
 - Do we keep step 5 at all?
 - REVISIT BEFORE GO-LIVE (Sharon 2026-11-30): how often the second, description-based search is needed, and how often the cost cap ends an item as "No picture found" when a second search might have found it. Measure on the preview test; if the share is material, raise the cap or change the search order.
+- Search engine coverage (Sharon 2026-12-01): Firecrawl's search index misses pages Google has (e.g. Vince V803679902 on Poshmark, a 'noindex' page). Track misses with scripts/lookup-eval/misses.ts; Sharon checks them manually on Google; decide on a Google-based search API for the code search before go-live, based on how many Google finds we miss.
+- Renumbered products (Sharon 2026-12-03): when a brand sells the same product under a new reference, treat it as same model with a note 'brand changed the code', only if the name, garment type and fabric composition all match. Collect examples via the misses list (renumbered column), then decide.
+- Revisit label model before go-live: Opus (pilot) vs Haiku with escalation, on pilot match_attempts data (2026-11-30: Opus 94% style code vs Haiku 80%, $0.027 vs $0.0013 per item).
 
 ## In progress (not yet tested on preview)
 - 2026-11-19: Closet "By category" view (Claude Code trial), branch trial/closet-buckets: 7 commits, type check + build pass, nothing under api/ or supabase/. Replaces the old Folders view. Puffer Jacket -> Coats, Blazer -> Jackets, unplaced items -> Needs review at the top. NOT browser-tested yet. Branch problem: it was created from phase3b-request-access (74df24e), which is 2 commits BEHIND phase3a-onboarding (missing bfb5d13 Joined label and 38f7fa4 country dropdown). Must take in phase3a-onboarding before the preview test, then the preview checklist in docs/claude-code-trial/bucket-view-brief.md incl. two-account check. Then fill the trial log.
