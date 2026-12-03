@@ -93,11 +93,86 @@ export function fallbackExtract(page: PageRead): Extracted {
   return normalize({ product_name: page.title, single_listing: false }, page);
 }
 
+// Room for 3 pages of facts (raised from 1500 on 2026-12-03: a two-page reply
+// used 1317 tokens and longer ones were cut off).
+export const EXTRACT_MAX_TOKENS = 3000;
+
+// JSON schema of the page-facts reply (structured outputs: every object has
+// all its keys and additionalProperties false). Values are still checked by
+// normalize(): the schema guarantees the shape, not the content.
+const str = { type: "string" } as const;
+export const EXTRACT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["pages"],
+  properties: {
+    pages: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "url", "single_listing", "product_name", "brand", "category", "sub_category", "colour",
+          "department", "references", "composition", "main_image_url", "features",
+        ],
+        properties: {
+          url: str,
+          single_listing: { type: "boolean" },
+          product_name: str,
+          brand: str,
+          category: { type: "string", enum: [...Object.keys(CATEGORY_EMOJI), ""] },
+          sub_category: str,
+          colour: str,
+          department: { type: "string", enum: ["women", "men", "kids", "unisex", ""] },
+          references: { type: "array", items: str },
+          composition: str,
+          main_image_url: str,
+          features: {
+            type: "object",
+            additionalProperties: false,
+            required: ["neckline", "sleeves", "length", "fabric", "colour"],
+            properties: { neckline: str, sleeves: str, length: str, fabric: str, colour: str },
+          },
+        },
+      },
+    },
+  },
+};
+
 export interface ExtractRun {
+  // Facts per page actually read off the model's reply. A page the reply did
+  // not cover (cut off, unparseable, call failed) is NOT in the map: no
+  // downgraded candidate is ever made from our own parse failure.
   byUrl: Map<string, Extracted>;
   costUsd: number;
   ms: number;
   ok: boolean;
+  // Why the reply could not be used ("" = it could): "max_tokens",
+  // "unparseable", "missing_pages" or "api_error".
+  failed: "" | "max_tokens" | "unparseable" | "missing_pages" | "api_error";
+  stopReason: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+// The reply's page list, or why it cannot be used. Exported for unit tests.
+export function readExtractReply(
+  response: any,
+  pageCount: number
+): { list: any[]; failed: ExtractRun["failed"] } {
+  if (response?.stop_reason === "max_tokens") return { list: [], failed: "max_tokens" };
+  let parsed: any = null;
+  try {
+    parsed = parseModelJson(responseText(response?.content));
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || !Array.isArray(parsed.pages)) return { list: [], failed: "unparseable" };
+  const list = parsed.pages.slice(0, pageCount);
+  if (list.length < pageCount || list.some((p: unknown) => !p || typeof p !== "object")) {
+    return { list, failed: "missing_pages" };
+  }
+  return { list, failed: "" };
 }
 
 // One small-model call for up to 3 pages. Returns null when the budget
@@ -113,32 +188,44 @@ export async function extractPages(client: any, pages: PageRead[], budget: Budge
     .join("\n\n");
   const byUrl = new Map<string, Extracted>();
   let costUsd = 0;
-  let ok = false;
   let counted = false;
+  let failed: ExtractRun["failed"] = "";
+  let stopReason = "";
+  let inputTokens = 0;
+  let outputTokens = 0;
   try {
     const response = await client.messages.create({
       model: LOOKUP_MODEL,
-      max_tokens: 1500,
+      max_tokens: EXTRACT_MAX_TOKENS,
+      // Structured outputs: the reply always matches EXTRACT_SCHEMA, so it is
+      // valid JSON (effort low once closed the page list early, 2026-12-03).
+      // Effort stays at the model default (Sharon 2026-12-03).
+      output_config: { format: { type: "json_schema", schema: EXTRACT_SCHEMA } },
       system: SYSTEM,
       messages: [{ role: "user", content: `${pages.length} page(s). Answer in the same order.\n\n${body}` }],
     });
-    costUsd = budget.addModelCall(
-      LOOKUP_MODEL,
-      Number(response?.usage?.input_tokens) || 0,
-      Number(response?.usage?.output_tokens) || 0
-    );
+    inputTokens = Number(response?.usage?.input_tokens) || 0;
+    outputTokens = Number(response?.usage?.output_tokens) || 0;
+    stopReason = String(response?.stop_reason ?? "");
+    costUsd = budget.addModelCall(LOOKUP_MODEL, inputTokens, outputTokens);
     counted = true;
-    const parsed = parseModelJson(responseText(response?.content));
-    const list = Array.isArray(parsed?.pages) ? parsed.pages : [];
-    pages.forEach((p, i) => byUrl.set(p.url, normalize(list[i], p)));
-    ok = list.length > 0;
+    const reply = readExtractReply(response, pages.length);
+    failed = reply.failed;
+    // A cut-off reply is never used, not even its first pages. A reply that
+    // parsed but skipped pages: the pages it did answer are kept.
+    if (failed !== "max_tokens" && failed !== "unparseable") {
+      pages.forEach((p, i) => {
+        if (reply.list[i] && typeof reply.list[i] === "object") byUrl.set(p.url, normalize(reply.list[i], p));
+      });
+    }
   } catch (e: any) {
     // A failed call still counts as one of the two allowed model calls.
     if (!counted) budget.addModelCall(LOOKUP_MODEL, 0, 0);
+    failed = "api_error";
     console.error("Lookup extract failed:", e?.status ?? e?.name ?? "error");
   }
-  for (const p of pages) if (!byUrl.has(p.url)) byUrl.set(p.url, fallbackExtract(p));
-  return { byUrl, costUsd, ms: Date.now() - started, ok };
+  if (failed) console.error("Lookup extract reply not used:", failed, stopReason || "-");
+  return { byUrl, costUsd, ms: Date.now() - started, ok: !failed, failed, stopReason, inputTokens, outputTokens };
 }
 
 // ---------- evidence on the page (server rules, no model) ----------
@@ -205,8 +292,10 @@ const TYPE_GROUPS: [string, string[]][] = [
   ["sweater", ["sweater", "jumper", "pullover", "knit top", "knitwear"]],
   ["shirt", ["shirt", "button-down", "button down", "blouse", "chemise", "overshirt"]],
   ["skirt", ["skirt"]],
+  // Before jeans (Sharon 2026-12-03): "Jean Shorts", "Denim Shorts", "Cut Off
+  // Shorts", "Cutoffs", "Bermudas" are all shorts (Bottom).
+  ["shorts", ["shorts", "cutoffs", "cut-offs", "cut offs", "bermuda", "bermudas", "hot pants"]],
   ["jeans", ["jeans", "jean"]],
-  ["shorts", ["shorts"]],
   ["leggings", ["leggings", "tights"]],
   ["trousers", ["trousers", "pants", "chinos", "slacks"]],
   ["coat", ["coat", "trench", "parka"]],
@@ -293,13 +382,55 @@ export function departmentConflict(itemDep: string, pageDep: string): boolean {
   return !!itemDep && !!pageDep && pageDep !== "unisex" && itemDep !== pageDep;
 }
 
+// Same garment type on the label and the page: the type words when the label
+// names one (page sub-category first, else its product name/title); with no
+// type word on the label, the same app category. Unknown on the page = not
+// the same.
+export function sameGarmentType(
+  labelSub: string,
+  labelCategory: string,
+  pageSub: string,
+  pageCategory: string,
+  pageText = ""
+): boolean {
+  const want = garmentType(labelSub);
+  const have = garmentType(pageSub) || garmentType(pageText);
+  if (want) return want === have;
+  return !!pageCategory && pageCategory === labelCategory;
+}
+
+// The label's garment type was printed on the label or confirmed by the user
+// (rule 23): only then may a page be rejected for another garment type.
+export function typeIsFirm(label: LabelData): boolean {
+  return label.category_source === "label" || label.category_source === "user";
+}
+
+// The page states a garment type we can compare (type words when the label
+// has some, else the app category).
+export function pageTypeKnown(label: LabelData, ex: Extracted, productText: string): boolean {
+  if (garmentType(label.sub_category)) return !!(garmentType(ex.sub_category) || garmentType(productText));
+  return !!ex.category;
+}
+
+// Guessed label type, page type known and different → flag (rule 23).
+export function typeDiffersFromGuess(label: LabelData, ex: Extracted | null, productText: string): boolean {
+  if (!ex || typeIsFirm(label)) return false;
+  return (
+    pageTypeKnown(label, ex, productText) &&
+    !sameGarmentType(label.sub_category, label.category, ex.sub_category, ex.category, productText)
+  );
+}
+
 // Similar (Sharon 2026-11-30): same garment type, same pattern family (both
 // ways) and no stated department conflict. Colour is not a filter (it ranks
 // candidates and flags different_colour). Returns why it fails, or "".
 export function similarFails(label: LabelData, page: PageRead, ex: Extracted): string {
-  const want = garmentType(label.sub_category);
-  const have = garmentType(ex.sub_category) || garmentType(`${ex.product_name} ${page.title}`);
-  if (want ? want !== have : !(ex.category && ex.category === label.category)) {
+  const productText = `${ex.product_name} ${page.title}`;
+  const same = sameGarmentType(label.sub_category, label.category, ex.sub_category, ex.category, productText);
+  // A guessed type never rejects a page whose type is known and differs
+  // (rule 23): the candidate stays, flagged type_differs_from_guess. A page
+  // with no type at all is still not "the same garment type".
+  if (!same && (typeIsFirm(label) || !pageTypeKnown(label, ex, productText))) {
     return `garment type differs (${label.sub_category || label.category} vs ${ex.sub_category || ex.category || "unknown"})`;
   }
   const itemFam = itemPatternFamily(label.pattern);
@@ -500,6 +631,9 @@ export interface Judgement {
   level: MatchLevel;
   reason: string;
   evidence: Evidence;
+  // The label's type is a guess and the page states another one (rule 23):
+  // the user chooses; the page never changes category / category_source.
+  type_differs_from_guess?: boolean;
 }
 
 // Level for one page. `redirectedProduct` = a direct brand route that loaded
@@ -509,6 +643,23 @@ export function judgeLevel(
   page: PageRead,
   ex: Extracted | null,
   opts: { redirectedProduct?: boolean } = {}
+): Judgement {
+  const j = judgeCore(label, page, ex, opts);
+  if (j.level !== "none" && ex && typeDiffersFromGuess(label, ex, `${ex.product_name} ${page.title}`)) {
+    return {
+      ...j,
+      type_differs_from_guess: true,
+      reason: `${j.reason}; type differs from the guessed type (${label.sub_category || label.category} vs ${ex.sub_category || ex.category})`,
+    };
+  }
+  return j;
+}
+
+function judgeCore(
+  label: LabelData,
+  page: PageRead,
+  ex: Extracted | null,
+  opts: { redirectedProduct?: boolean }
 ): Judgement {
   const text = `${page.title}\n${page.markdown}`;
   const pageBrand = ex?.brand ?? "";
@@ -567,6 +718,20 @@ export function judgeLevel(
   const productText = `${ex.product_name} ${page.title}`;
   const brandKnown = !!(label.brand || pageBrand);
   if (label.model_name && brandKnown && wordIn(label.model_name, productText)) {
+    // A name match is the same model only with the same garment type
+    // (Sharon 2026-12-03): Reiss "LARA" dress ≠ a "Lara" shirt. Rejected only
+    // when the label's type is printed or user-confirmed (rule 23); with a
+    // guessed type the candidate stays and judgeLevel flags it.
+    if (
+      typeIsFirm(label) &&
+      !sameGarmentType(label.sub_category, label.category, ex.sub_category, ex.category, productText)
+    ) {
+      return {
+        level: "none",
+        reason: `page names model ${label.model_name} but garment type differs (${label.sub_category || label.category || "unknown"} vs ${ex.sub_category || ex.category || "unknown"})`,
+        evidence: "none",
+      };
+    }
     return { level: "same_model", reason: `page names model ${label.model_name}`, evidence: "model_name" };
   }
   if (label.brand && brandsAgree(label.brand, pageBrand, page.finalUrl) && (pageBrand || isBrandSite(page.finalUrl, label.brand))) {

@@ -36,6 +36,9 @@ export class Budget {
   credits = 0;
   modelCalls = 0;
   costUsd = 0;
+  // Model tokens over every call of this item (cost check, logged).
+  inputTokens = 0;
+  outputTokens = 0;
   capHit: CapHit = false;
   readonly startedAt: number;
   private readonly now: () => number;
@@ -73,6 +76,8 @@ export class Budget {
 
   addModelCall(model: string, inputTokens: number, outputTokens: number): number {
     this.modelCalls += 1;
+    this.inputTokens += inputTokens;
+    this.outputTokens += outputTokens;
     const usd = MODEL_PRICES[model] ? costUsd(model, inputTokens, outputTokens) : 0;
     this.costUsd += usd;
     return usd;

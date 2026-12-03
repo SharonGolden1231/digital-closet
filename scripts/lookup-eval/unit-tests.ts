@@ -171,8 +171,13 @@ const row = (o: Partial<ItemRow> = {}): ItemRow => ({
   category_source: "guess", style_code: "x", color_code: null, barcode: null, size: null, color_names: null,
   raw_model_output: null, display_image_source: "emoji", ...o,
 });
-test("same_model page replaces a guessed category (and the emoji)", () => {
-  assert.deepEqual(sourceChanges(row(), cand({})), { category: "Dress", subcategory: "Midi Dress", category_source: "product_page", emoji: "👗" });
+test("same_model page replaces a guessed category only with the same garment type (rule 19)", () => {
+  // label guessed "Dress" (sub "Dress"), page says Midi Dress → taken
+  assert.deepEqual(sourceChanges(row({ category: "Top", subcategory: "Dress" }), cand({})), { category: "Dress", subcategory: "Midi Dress", category_source: "product_page", emoji: "👗" });
+  // label "Sweater", page "Midi Dress": other type → label category and source stay
+  assert.deepEqual(sourceChanges(row(), cand({})), {});
+  // exact / other_colour still replace a guess whatever the type
+  assert.deepEqual(sourceChanges(row(), cand({ level: "exact" })), { category: "Dress", subcategory: "Midi Dress", category_source: "product_page", emoji: "👗" });
 });
 test("similar never changes brand or category", () => {
   assert.deepEqual(sourceChanges(row({ brand: null }), cand({ level: "similar" })), {});
@@ -263,7 +268,11 @@ test("similar filters: garment type and pattern family (both ways); colour is no
   const vp = page("", "https://www.vince.com/product/x.html", "Cashmere Weekend V-Neck Sweater");
   assert.equal(judgeLevel(vince, vp, ex({ brand: "Vince", product_name: "Cashmere Weekend V-Neck Sweater", sub_category: "Sweater", colour: "Camel" })).level, "similar");
   assert.equal(judgeLevel(vince, vp, ex({ brand: "Vince", product_name: "Cashmere Weekend V-Neck Sweater", sub_category: "Sweater", colour: "Black" })).level, "similar");
-  assert.equal(judgeLevel(vince, vp, ex({ brand: "Vince", product_name: "Cardigan", sub_category: "Cardigan", colour: "Camel" })).level, "none");
+  const cardigan = ex({ brand: "Vince", product_name: "Cardigan", sub_category: "Cardigan", colour: "Camel" });
+  assert.equal(judgeLevel({ ...vince, category_source: "label" }, vp, cardigan).level, "none"); // printed type rejects
+  const fromGuess = judgeLevel(vince, vp, cardigan); // guessed type: kept, flagged (rule 23)
+  assert.equal(fromGuess.level, "similar");
+  assert.equal(fromGuess.type_differs_from_guess, true);
   assert.equal(judgeLevel(vince, vp, ex({ brand: "Vince", product_name: "Sweater", sub_category: "Sweater", colour: "" })).level, "similar");
   const pb = label({ brand: "Pull&Bear", sub_category: "T-Shirt", category: "Top", garment_colour: "Navy", pattern: "Solid" });
   const pp = page("", "https://poshmark.com/listing/Pull-Bear-Graphic-Shirt-1", "Pull & Bear Graphic Shirt");
@@ -317,7 +326,10 @@ test("choose: same garment type on all candidates replaces a guessed category", 
   const a = cand({ name: "Chemise Acquaverde Clyde", category: "Top", sub_category: "Shirt", brand: "Acquaverde" });
   const b = cand({ name: "Clyde Denim Shirt", category: "Top", sub_category: "Denim Shirt", brand: "Acquaverde" });
   const item = row({ brand: "Acquaverde", category: "Bottom", subcategory: "Jeans" });
-  assert.deepEqual(chooseChanges(item, [a, b]), { category: "Top", subcategory: "Shirt", category_source: "product_page", emoji: "👕" });
+  // rule 19 (2026-12-03): same_model shirts never replace a "Jeans" guess …
+  assert.deepEqual(chooseChanges(item, [a, b]), {});
+  // … exact / other_colour pages still do
+  assert.deepEqual(chooseChanges(item, [{ ...a, level: "other_colour" }, { ...b, level: "exact" }]), { category: "Top", subcategory: "Shirt", category_source: "product_page", emoji: "👕" });
   assert.deepEqual(chooseChanges(item, [a, cand({ category: "Dress", sub_category: "Shirt Dress" })]), {});
   assert.deepEqual(chooseChanges(item, [a, cand({ category: "Top", sub_category: "T-Shirt" })]), {});
   assert.deepEqual(chooseChanges(row({ category_source: "label" }), [a, b]), {});
@@ -815,4 +827,310 @@ test("misses list: an old row without the new fields leaves those columns empty"
   assert.doesNotThrow(() => csvLine(missRecord({}, "none")));
   assert.equal(missLevel({ candidate: { level: "exact", review_status: "ready" } }), null);
   assert.equal(missLevel({ candidate: { level: null, timed_out: true } }), null);
+});
+
+// ---------- round 2026-12-03 (18) cut-off replies, (19) name match needs the garment type, (20) provider failures ----------
+import { EXTRACT_MAX_TOKENS, readExtractReply, sameGarmentType } from "../../api/_lib/lookup/extract.ts";
+import { isProviderError } from "../../api/_lib/lookup/search.ts";
+
+test("(18) page-facts reply: max_tokens 3000; cut off or unparseable = extract_failed, never used", () => {
+  assert.equal(EXTRACT_MAX_TOKENS, 3000);
+  const reply = (text: string, stop = "end_turn") => ({ content: [{ type: "text", text }], stop_reason: stop });
+  const good = JSON.stringify({ pages: [{ url: "a" }, { url: "b" }] });
+  assert.deepEqual(readExtractReply(reply(good), 2).failed, "");
+  assert.equal(readExtractReply(reply(good, "max_tokens"), 2).failed, "max_tokens"); // even if the JSON closes
+  assert.equal(readExtractReply(reply('{"pages":[{"url":"a"},{"url":'), 2).failed, "unparseable");
+  assert.equal(readExtractReply(reply(JSON.stringify({ pages: [{ url: "a" }] })), 2).failed, "missing_pages");
+  assert.equal(readExtractReply(reply("no json here"), 1).failed, "unparseable");
+});
+test("(18) runLookup: a cut-off reply makes no downgraded candidate and logs extract_failed", async () => {
+  const clock = { t: 0 };
+  const eb = "https://www.ebay.com/itm/100001";
+  const realFetch = globalThis.fetch;
+  let maxTokens = 0;
+  const r = await (async () => {
+    const log = { inserts: [] as any[], updates: [] as any[] };
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input);
+      if (url.endsWith("/v2/search")) return new Response(JSON.stringify({ success: true, data: { web: [listing(1)] }, creditsUsed: 2 }), { status: 200 });
+      if (url.endsWith("/v2/scrape")) {
+        const target = JSON.parse(init.body).url;
+        const md = target === eb ? "Vince sweater Style V803679902 camel" : "";
+        return new Response(JSON.stringify({ success: true, creditsUsed: 1, data: { markdown: md, metadata: { statusCode: md ? 200 : 404, title: "Vince sweater", ogImage: "https://img.example.com/1.jpg", url: target } } }), { status: 200 });
+      }
+      return new Response(null, { status: 200, headers: { "content-type": "image/jpeg" } });
+    }) as any;
+    const client = {
+      messages: {
+        create: async (params: any) => {
+          maxTokens = params.max_tokens;
+          // cut off mid-reply
+          return { content: [{ type: "text", text: '{"pages":[{"url":"' + eb + '","single_listing":true,"colour":"Cam' }], stop_reason: "max_tokens", usage: { input_tokens: 2000, output_tokens: 3000 } };
+        },
+      },
+    };
+    process.env.FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY || "test-key";
+    try {
+      const out = await runLookup({ admin: fakeDb(log), userDb: fakeDb(log), client, userId: "u", item: vinceRow(), pilot: true, now: () => clock.t });
+      const rows = log.inserts.find((i) => i.table === "match_attempts").rows;
+      return { out, rows, result: rows.find((x: any) => x.decode_method === "lookup:result").candidate };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  })();
+  assert.equal(maxTokens, 3000);
+  const failed = r.rows.filter((x: any) => x.decode_method === "lookup:extract_failed");
+  assert.equal(failed.length >= 1, true);
+  assert.equal(failed[0].candidate.why, "max_tokens");
+  assert.deepEqual(failed[0].candidate.urls, [eb]);
+  // without the cut-off reply the eBay page would be judged "other_colour, colour
+  // not confirmed": no such downgraded candidate is made
+  assert.equal(r.out.body.candidates.length, 0);
+  assert.equal(r.result.considered.some((c: any) => c.url === eb), false);
+  assert.equal(r.result.extract_failed >= 1, true);
+  assert.equal(r.result.model_output_tokens >= 3000, true); // tokens logged for the cost check
+});
+
+test("(19) model-name match: same_model only with the same garment type", () => {
+  // type printed on the label (rule 23: only then can the type reject a page)
+  const reiss = label({ brand: "Reiss", model_name: "LARA", category: "Dress", sub_category: "Midi Dress", category_source: "label", garment_colour: "Neutral" });
+  const eb = "https://www.ebay.com/itm/1";
+  // a "Lara" shirt (Breuninger-like) is not the Lara dress
+  const shirt = judgeLevel(reiss, page("Reiss Lara Shirt", eb, "Reiss Lara Shirt"), ex({ brand: "Reiss", product_name: "Lara Shirt", category: "Top", sub_category: "Shirt" }));
+  assert.equal(shirt.level, "none");
+  assert.match(shirt.reason, /garment type differs/);
+  // the Lara dress is
+  const dress = judgeLevel(reiss, page("Reiss Lara Dress", eb, "Reiss Lara Dress"), ex({ brand: "Reiss", product_name: "Lara Ribbed Midi Dress", category: "Dress", sub_category: "Midi Dress" }));
+  assert.equal(dress.level, "same_model");
+  // page type unknown → not a match
+  assert.equal(judgeLevel(reiss, page("Reiss Lara", eb, "Reiss Lara"), ex({ brand: "Reiss", product_name: "Lara" })).level, "none");
+  // no type word on the label: the app category decides
+  assert.equal(sameGarmentType("", "Dress", "", "Dress"), true);
+  assert.equal(sameGarmentType("", "Dress", "", "Top"), false);
+  assert.equal(sameGarmentType("Shirt Dress", "Dress", "Midi Dress", "Dress"), true);
+  assert.equal(sameGarmentType("Midi Dress", "Dress", "Shirt", "Top"), false);
+});
+
+test("(20) provider failures: 5xx / 408 / 400 / no answer; 404 and 403 are not", () => {
+  for (const s of [0, 400, 408, 500, 502, 503]) assert.equal(isProviderError(s), true, String(s));
+  for (const s of [200, 401, 403, 404, 410, 429]) assert.equal(isProviderError(s), false, String(s));
+});
+test("(20) readPage: one retry after 1 s on a provider error, only if the time budget allows", async () => {
+  const realFetch = globalThis.fetch;
+  process.env.FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY || "test-key";
+  const answers: Response[] = [];
+  let calls = 0;
+  globalThis.fetch = (async () => { calls++; return answers.shift()!; }) as any;
+  const fail = () => new Response(JSON.stringify({ success: false, code: "SCRAPE_ALL_ENGINES_FAILED" }), { status: 500 });
+  const ok = () => new Response(JSON.stringify({ success: true, creditsUsed: 1, data: { markdown: "hello", metadata: { statusCode: 200, title: "t", url: "https://x.com/p" } } }), { status: 200 });
+  try {
+    // 500 then 200: retried once, page read, error recorded as recovered
+    answers.push(fail(), ok());
+    let b = new Budget();
+    let t0 = Date.now();
+    let r = await readPage("https://x.com/p", b);
+    assert.equal(calls, 2);
+    assert.equal(Date.now() - t0 >= 950, true); // waited ~1 s
+    assert.equal(r!.value.statusCode, 200);
+    assert.deepEqual({ ...r!.value.providerError, retryStatus: undefined }, { status: 500, code: "SCRAPE_ALL_ENGINES_FAILED", retried: true, retryStatus: undefined, recovered: true });
+    // 408 twice: retried once, then given up (caller moves on)
+    calls = 0;
+    answers.push(new Response("{}", { status: 408 }), new Response("{}", { status: 408 }));
+    r = await readPage("https://x.com/p", new Budget());
+    assert.equal(calls, 2);
+    assert.equal(r!.value.statusCode, 0);
+    assert.equal(r!.value.providerError!.recovered, false);
+    // 400 with too little time left: no retry
+    calls = 0;
+    const clock = { t: 0 };
+    b = new Budget(() => clock.t);
+    clock.t = 19_000; // 3 s left
+    answers.push(new Response(JSON.stringify({ code: "BAD_REQUEST" }), { status: 400 }));
+    r = await readPage("https://x.com/p", b);
+    assert.equal(calls, 1);
+    assert.equal(r!.value.providerError!.retried, false);
+    // 404 from Firecrawl itself is not a provider error: no retry
+    calls = 0;
+    answers.push(new Response("{}", { status: 404 }));
+    r = await readPage("https://x.com/p", new Budget());
+    assert.equal(calls, 1);
+    assert.equal(r!.value.providerError, undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+test("(20) runLookup: an unrecovered provider error is logged as provider_error and the next result is read", async () => {
+  const clock = { t: 0 };
+  const failing = "https://www.ebay.com/itm/100001";
+  const r = await fakeRunWithStatus(clock, failing);
+  const pe = r.rows.filter((x: any) => x.decode_method === "lookup:provider_error");
+  assert.equal(pe.length, 1);
+  assert.equal(pe[0].candidate.status, 500);
+  assert.equal(pe[0].candidate.retried, true);
+  assert.equal(pe[0].candidate.recovered, false);
+  assert.equal(r.result.provider_error_unrecovered, 1);
+  // moved on to the second result
+  assert.equal(r.reads.includes("https://www.ebay.com/itm/100002"), true);
+});
+async function fakeRunWithStatus(clock: { t: number }, failing: string) {
+  const log = { inserts: [] as any[], updates: [] as any[] };
+  const reads: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url.endsWith("/v2/search")) return new Response(JSON.stringify({ success: true, data: { web: [listing(1), listing(2)] }, creditsUsed: 2 }), { status: 200 });
+    if (url.endsWith("/v2/scrape")) {
+      const target = JSON.parse(init.body).url;
+      reads.push(target);
+      if (target === failing) return new Response(JSON.stringify({ success: false, code: "SCRAPE_ALL_ENGINES_FAILED" }), { status: 500 });
+      return new Response(JSON.stringify({ success: true, creditsUsed: 1, data: { markdown: "Vince sweater Style V803679902", metadata: { statusCode: 200, title: "Vince sweater", ogImage: "https://img.example.com/2.jpg", url: target } } }), { status: 200 });
+    }
+    return new Response(null, { status: 200, headers: { "content-type": "image/jpeg" } });
+  }) as any;
+  const client = { messages: { create: async () => ({ content: [{ type: "text", text: JSON.stringify({ pages: [{ single_listing: true, product_name: "Vince Sweater", brand: "Vince", category: "Top", sub_category: "Sweater", colour: "Camel" }] }) }], stop_reason: "end_turn", usage: { input_tokens: 100, output_tokens: 50 } }) } };
+  process.env.FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY || "test-key";
+  try {
+    await runLookup({ admin: fakeDb(log), userDb: fakeDb(log), client, userId: "u", item: vinceRow(), pilot: true, now: () => clock.t });
+    const rows = log.inserts.find((i) => i.table === "match_attempts").rows;
+    return { rows, reads, result: rows.find((x: any) => x.decode_method === "lookup:result").candidate };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+// ---------- round 2026-12-03 (23) guessed type never rejects, (25) failed reads not billed, (26) effort low ----------
+import { EXTRACT_SCHEMA, extractPages, typeIsFirm, typeDiffersFromGuess } from "../../api/_lib/lookup/extract.ts";
+
+test("(23) guessed label type: a page of another type keeps its level, flagged type_differs_from_guess", () => {
+  const eb = "https://www.ebay.com/itm/1";
+  const shirtPage = () => page("Reiss Lara Shirt", eb, "Reiss Lara Shirt");
+  const shirtEx = ex({ brand: "Reiss", product_name: "Lara Shirt", category: "Top", sub_category: "Shirt" });
+  // label read guessed "Sweater" (3965): Lara shirt and Lara dress both stay same_model, flagged
+  const guess = label({ brand: "Reiss", model_name: "LARA", category: "Top", sub_category: "Sweater", category_source: "guess" });
+  const j = judgeLevel(guess, shirtPage(), shirtEx);
+  assert.equal(j.level, "same_model");
+  assert.equal(j.type_differs_from_guess, true);
+  assert.match(j.reason, /type differs from the guessed type \(Sweater vs Shirt\)/);
+  // same type as the guess → no flag
+  const sweater = judgeLevel(guess, page("Reiss Lara Sweater", eb, "Reiss Lara Sweater"), ex({ brand: "Reiss", product_name: "Lara Sweater", category: "Top", sub_category: "Sweater" }));
+  assert.equal(sweater.level, "same_model");
+  assert.equal(!!sweater.type_differs_from_guess, false);
+  // user-confirmed type rejects like a printed one
+  const user = label({ ...guess, category_source: "user" });
+  assert.equal(typeIsFirm(user), true);
+  assert.equal(judgeLevel(user, shirtPage(), shirtEx).level, "none");
+  // similar: a guessed type no longer rejects a same-brand page of another known type …
+  const acq = label({ brand: "Acquaverde", category: "Bottom", sub_category: "Jeans", category_source: "guess", pattern: "Solid" });
+  const shirt = judgeLevel(acq, page("Acquaverde denim shirt", "https://www.ebay.com/itm/2", "Acquaverde Denim Shirt"), ex({ brand: "Acquaverde", product_name: "Denim Shirt", category: "Top", sub_category: "Denim Shirt" }));
+  assert.equal(shirt.level, "similar");
+  assert.equal(shirt.type_differs_from_guess, true);
+  // … but a page with no type at all is still not similar
+  assert.equal(judgeLevel(acq, page("Acquaverde item", "https://www.ebay.com/itm/3", "Acquaverde"), ex({ brand: "Acquaverde", product_name: "Acquaverde item" })).level, "none");
+  // exact by reference with another type than the guess: still exact, flagged
+  const md = label({ style_code: "6688/555", color_code: "716", category: "Top", sub_category: "Sweater", category_source: "guess" });
+  const exact = judgeLevel(md, page("Ref 6688/555/716 dress"), ex({ category: "Dress", sub_category: "Midi Dress", product_name: "Midi Dress" }));
+  assert.equal(exact.level, "exact");
+  assert.equal(exact.type_differs_from_guess, true);
+  assert.equal(typeDiffersFromGuess(md, null, ""), false);
+});
+test("(23) flagged candidate: review status choose, category and source never overwritten", () => {
+  assert.equal(reviewStatusFor("same_model", 1, false, true, true), "choose");
+  assert.equal(reviewStatusFor("exact", 1, false, true, true), "choose");
+  assert.equal(reviewStatusFor("exact", 1, false, true, false), "ready");
+  assert.equal(reviewStatusFor("none", 0, false, true, true), "no_picture");
+  const flagged = cand({ level: "exact", type_differs_from_guess: true });
+  assert.deepEqual(sourceChanges(row(), flagged), {}); // a guessed "Sweater" stays, source stays "guess"
+  assert.deepEqual(sourceChanges(row({ brand: null }), { ...flagged, brand: "Reiss" }), { brand: "Reiss", brand_source: "product_page" }); // brand may still be filled
+  assert.deepEqual(chooseChanges(row(), [flagged, cand({ level: "exact" })]), {});
+});
+test("(23) runLookup: a guessed type with a page of another type → choose, item category kept", async () => {
+  const clock = { t: 0 };
+  const r = await fakeRun({
+    clock,
+    results: [listing(1)],
+    pages: { "https://www.ebay.com/itm/100001": { status: 200, markdown: "Vince cardigan Style V803679902 camel", title: "Vince cardigan" } },
+    // the item's guess is "Sweater"; the page says Cardigan
+    modelPages: (urls) => urls.map((u) => ({ url: u, single_listing: true, product_name: "Vince Cashmere Cardigan", brand: "Vince", category: "Top", sub_category: "Cardigan", colour: "Camel", references: ["V803679902"] })),
+  });
+  assert.equal(r.out.body.match_level, "exact");
+  assert.equal(r.out.body.review_status, "choose");
+  assert.equal(r.out.body.candidates[0].type_differs_from_guess, true);
+  assert.deepEqual(r.out.body.changes, {});
+  const upd = r.log.updates.find((u) => u.table === "closet_items" && u.row.match_level);
+  assert.equal(upd.row.category, undefined);
+  assert.equal(upd.row.category_source, undefined);
+  assert.equal(upd.row.catalog_id, undefined); // not cached until the user accepts it
+});
+
+test("(25) a provider-failed read (no document) is not counted toward the cap, so the retry fits", async () => {
+  const realFetch = globalThis.fetch;
+  process.env.FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY || "test-key";
+  const answers: Response[] = [];
+  let calls = 0;
+  globalThis.fetch = (async () => { calls++; return answers.shift()!; }) as any;
+  const ok = () => new Response(JSON.stringify({ success: true, creditsUsed: 1, data: { markdown: "hello", metadata: { statusCode: 200, title: "t", url: "https://x.com/p" } } }), { status: 200 });
+  try {
+    // 5 of 6 credits used: before, a failed read would have used the 6th and blocked the retry
+    const b = new Budget();
+    b.addCredits(5);
+    answers.push(new Response(JSON.stringify({ success: false, code: "SCRAPE_ALL_ENGINES_FAILED" }), { status: 500 }), ok());
+    const r = await readPage("https://x.com/p", b);
+    assert.equal(calls, 2);
+    assert.equal(r!.value.statusCode, 200);
+    assert.equal(r!.credits, 1);
+    assert.equal(b.credits, 6);
+    // a 408 / 400 without creditsUsed: 0 credits; one that reports creditsUsed: counted
+    const b2 = new Budget();
+    const clock = { t: 0 };
+    const b3 = new Budget(() => clock.t);
+    clock.t = 19_000; // no time for a retry
+    answers.push(new Response(JSON.stringify({ code: "SCRAPE_TIMEOUT" }), { status: 408 }));
+    await readPage("https://x.com/p", b3);
+    assert.equal(b3.credits, 0);
+    answers.push(new Response(JSON.stringify({ code: "BAD_REQUEST", creditsUsed: 1 }), { status: 400 }), new Response(JSON.stringify({ code: "BAD_REQUEST" }), { status: 400 }));
+    await readPage("https://x.com/p", b2);
+    assert.equal(b2.credits, 1); // reported 1 on the first, 0 on the retry
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("(27) page-facts call: structured outputs (JSON schema), default effort", async () => {
+  let params: any = null;
+  const client = { messages: { create: async (p: any) => { params = p; return { content: [{ type: "text", text: '{"pages":[{"url":"u"}]}' }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }; } } };
+  await extractPages(client, [page("x")], new Budget());
+  assert.deepEqual(params.output_config, { format: { type: "json_schema", schema: EXTRACT_SCHEMA } });
+  assert.equal(params.output_config.effort, undefined); // model default (rule 26 reverted)
+  assert.equal(params.max_tokens, 3000);
+  // every object in the schema lists all its keys as required, with additionalProperties false
+  const check = (o: any) => {
+    if (o?.type === "object") {
+      assert.equal(o.additionalProperties, false);
+      assert.deepEqual([...o.required].sort(), Object.keys(o.properties).sort());
+      Object.values(o.properties).forEach(check);
+    }
+    if (o?.type === "array") check(o.items);
+  };
+  check(EXTRACT_SCHEMA);
+  // the schema's category enum is the app's categories (+ "" for none)
+  assert.equal(EXTRACT_SCHEMA.properties.pages.items.properties.category.enum.includes("Dress"), true);
+});
+
+// ---------- round 2026-12-03 (28) shorts synonyms ----------
+test("(28) jean / denim / cut-off shorts are all shorts; jeans stay jeans; 'short sleeve' is not shorts", () => {
+  for (const t of ["Jean Shorts", "Denim Shorts", "Parker Vintage Cut Off High Rise Denim Shorts", "AGOLDE Parker Denim Vintage Cutt Off Shorts", "Levi's 501 Cutoffs", "Cut-Offs", "Denim Bermuda Shorts", "Bermudas"]) {
+    assert.equal(garmentType(t), "shorts", t);
+  }
+  assert.equal(garmentType("Wide Leg Cargo Jeans"), "jeans");
+  assert.equal(garmentType("Jeans"), "jeans");
+  assert.equal(garmentType("Short Sleeve Top"), "top");
+  assert.equal(garmentType("Short Sleeve Tee"), "tshirt");
+  assert.equal(garmentType("Denim Shirt"), "shirt");
+  assert.equal(garmentType("Denim Skirt"), "skirt");
+  // 3972: both AGOLDE shorts pages are the same type, so they flag alike against a guessed "Jeans"
+  const agolde = label({ brand: "AGOLDE", sub_category: "Jeans", category: "Bottom", category_source: "guess" });
+  const flag = (sub: string, name: string) => typeDiffersFromGuess(agolde, ex({ sub_category: sub, category: "Bottom", product_name: name }), name);
+  assert.equal(flag("Jean Shorts", "AGOLDE Parker Denim Vintage Cutt Off Shorts"), true);
+  assert.equal(flag("Denim Shorts", "Parker Vintage Cut Off High Rise Denim Shorts"), true);
+  assert.equal(sameGarmentType("Jean Shorts", "Bottom", "Denim Shorts", "Bottom"), true);
 });

@@ -52,6 +52,7 @@ import {
   type Department,
   productCode,
   referenceInText,
+  sameGarmentType,
   type Evidence,
   type Extracted,
 } from "./extract.js";
@@ -69,7 +70,9 @@ import {
 
 export type MatchLevel = "exact" | "other_colour" | "same_model" | "similar" | "none";
 export type ValueSource = "label" | "product_page" | "user" | "guess";
-type Stage = "dup" | "cache" | "direct" | "search1" | "read" | "search2" | "ltk" | "compare" | "skip" | "none";
+// "read" = a search 1 result; "rule9" = the brand-site same-type listing read
+// when no search 1 result names the code (rule 9).
+type Stage = "dup" | "cache" | "direct" | "search1" | "read" | "rule9" | "search2" | "ltk" | "compare" | "skip" | "none";
 
 export const LEVEL_RANK: Record<MatchLevel, number> = { exact: 4, other_colour: 3, same_model: 2, similar: 1, none: 0 };
 const STRONG: MatchLevel[] = ["exact", "other_colour", "same_model"];
@@ -143,6 +146,9 @@ export interface Candidate {
   image_url: string;
   proof_url: string;
   features: Extracted["features"];
+  // Rule 23: the label's garment type is a guess and this page states another
+  // one. Offered for the user to choose; never changes category.
+  type_differs_from_guess?: boolean;
   references?: string[]; // references printed on the page (logged)
   composition?: string; // fabric composition on the page (logged)
   catalog_id?: string;
@@ -201,7 +207,16 @@ export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChange
     out.brand_source = "product_page";
   }
   const cat = cand.category;
+  // same_model gives its category only with the same garment type as the
+  // label (Sharon 2026-12-03); otherwise the label's category and source stay.
+  // A page whose type differs from a guessed type never changes the category
+  // until the user accepts it (rule 23).
+  const typeOk =
+    !cand.type_differs_from_guess &&
+    (cand.level !== "same_model" ||
+      sameGarmentType(str(item.subcategory), str(item.category), cand.sub_category, cand.category, cand.name));
   if (
+    typeOk &&
     item.category_source === "guess" &&
     cat &&
     Object.prototype.hasOwnProperty.call(CATEGORY_EMOJI, cat) &&
@@ -220,6 +235,7 @@ export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChange
 // product_page). If they disagree, the guess stays. Brand is not touched.
 export function chooseChanges(item: ItemRow, cands: Candidate[]): ItemChanges {
   if (cands.length < 2 || !cands.every((c) => STRONG.includes(c.level))) return {};
+  if (cands.some((c) => c.type_differs_from_guess)) return {}; // rule 23
   const cat = cands[0].category;
   if (!cat || !cands.every((c) => c.category === cat)) return {};
   const types = cands.map((c) => garmentType(c.sub_category) || garmentType(c.name));
@@ -227,9 +243,17 @@ export function chooseChanges(item: ItemRow, cands: Candidate[]): ItemChanges {
   return sourceChanges(item, { ...cands[0], brand: "", sub_category: types[0] ? cands[0].sub_category : "" });
 }
 
-export function reviewStatusFor(level: MatchLevel, candidates: number, duplicate: boolean, hasCategory: boolean): string {
+export function reviewStatusFor(
+  level: MatchLevel,
+  candidates: number,
+  duplicate: boolean,
+  hasCategory: boolean,
+  typeDiffersFromGuess = false
+): string {
   if (duplicate) return "duplicate";
   if (candidates >= 2) return "choose";
+  // Rule 23: a candidate whose type differs from the guessed type → the user chooses.
+  if (typeDiffersFromGuess && candidates >= 1 && level !== "none") return "choose";
   if (candidates === 0 || level === "none") return hasCategory ? "no_picture" : "needs_info";
   return level === "exact" || level === "other_colour" ? "ready" : "similar";
 }
@@ -407,6 +431,7 @@ function toCandidate(label: LabelData, hit: PageHit, ex: Extracted): Candidate {
     image_url: ex.main_image_url,
     proof_url: url,
     features: ex.features,
+    type_differs_from_guess: !!j.type_differs_from_guess,
     references: ex.references,
     composition: ex.composition,
   };
@@ -513,6 +538,7 @@ const pub = (c: Candidate, pilot: boolean) => ({
   proof_url: c.proof_url,
   colour: c.colour || c.features.colour || null,
   different_colour: c.different_colour,
+  type_differs_from_guess: !!c.type_differs_from_guess,
   department: c.department || null,
   // Web pictures stay off unless the user is in the pilot (lawyer pending).
   image_url: pilot ? c.image_url || null : null,
@@ -532,9 +558,21 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
   let considered: Record<string, unknown>[] = [];
   let timedOut = false;
   let resultReason = "";
+  let extractFailed = 0; // page-facts replies we could not use (our side)
 
   const tick = () => {
     if (budget.expired()) throw new LookupTimeout();
+  };
+  // Firecrawl failures (5xx / 408 / 400 / no answer) get their own log row so
+  // the eval counts them apart from our own misses. `recovered` = the retry
+  // read the page.
+  const providerErrors: { url: string; stage: string; status: number; code: string; retried: boolean; recovered: boolean }[] = [];
+  const noteProviderError = (p: PageRead, stage: string) => {
+    const e = p.providerError;
+    if (!e) return;
+    const entry = { url: p.url, stage, status: e.status, code: e.code, retried: e.retried, retry_status: e.retryStatus ?? null, recovered: e.recovered };
+    providerErrors.push({ url: p.url, stage, status: e.status, code: e.code, retried: e.retried, recovered: e.recovered });
+    logs.push({ decode_method: "lookup:provider_error", search_query: p.url, candidate: entry, response_ms: 0, cost_usd: 0 });
   };
   const t0 = () => Date.now();
 
@@ -623,6 +661,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
           tick();
           const call = await readPage(h.url, budget);
           if (!call) break;
+          noteProviderError(call.value, stage === "read" ? "search1" : stage);
           seen.add(normalizeUrl(h.url));
           const t = titleKey(h.title);
           if (t) readTitles.add(t);
@@ -648,6 +687,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
             tick();
             const rc = await readPage(target, budget);
             if (!rc) break;
+            noteProviderError(rc.value, "ltk");
             seen.add(target);
             logs.push({
               decode_method: "lookup:read",
@@ -664,7 +704,11 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         return got;
       };
 
-      // Facts from the pages read (one model call for up to 3 pages).
+      // Facts from the pages read (one model call for up to 3 pages). A page
+      // whose facts the reply did not give (cut off at max_tokens, unparseable
+      // JSON, call failed) becomes no candidate at all: our own parse failure
+      // never lowers a match level (Sharon 2026-12-03). It is logged as
+      // extract_failed.
       const extractInto = async (hits: PageHit[]): Promise<Candidate[]> => {
         if (!hits.length) return [];
         tick();
@@ -672,17 +716,44 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         if (run) {
           logs.push({
             decode_method: "lookup:read",
-            candidate: { extract: true, model: "claude-haiku-5-5", urls: hits.map((h) => h.page.url), ok: run.ok },
+            candidate: {
+              extract: true,
+              model: "claude-haiku-5-5",
+              urls: hits.map((h) => h.page.url),
+              ok: run.ok,
+              stop_reason: run.stopReason,
+              input_tokens: run.inputTokens,
+              output_tokens: run.outputTokens,
+            },
             response_ms: run.ms,
             cost_usd: run.costUsd,
           });
+          const missing = hits.filter((h) => !run.byUrl.has(h.page.url));
+          if (run.failed || missing.length) {
+            extractFailed += 1;
+            logs.push({
+              decode_method: "lookup:extract_failed",
+              candidate: {
+                why: run.failed || "missing_pages",
+                stop_reason: run.stopReason,
+                output_tokens: run.outputTokens,
+                urls: missing.map((h) => h.page.url),
+              },
+              response_ms: 0,
+              cost_usd: 0,
+            });
+          }
         }
-        return hits.map((h) => {
+        const out: Candidate[] = [];
+        for (const h of hits) {
           extracted.add(h);
-          const c = toCandidate(label, h, run?.byUrl.get(h.page.url) ?? fallbackExtract(h.page));
+          const facts = run ? run.byUrl.get(h.page.url) : fallbackExtract(h.page); // no call left: facts from the read
+          if (!facts) continue;
+          const c = toCandidate(label, h, facts);
           pageOf.set(c, h.page);
-          return c;
-        });
+          out.push(c);
+        }
+        return out;
       };
 
       try {
@@ -691,6 +762,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
           tick();
           const call = await readPage(url, budget);
           if (!call) break;
+          noteProviderError(call.value, "direct");
           const p = call.value;
           seen.add(normalizeUrl(url));
           logs.push({
@@ -761,7 +833,8 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
           : search1ByModelName(label)
             ? pickDistinct(readable1, 2, seen, readTitles)
             : pickDistinct(hits1.filter((h) => brandSiteSameType(label, h)), 1, seen, readTitles);
-        pages.push(...(await readHits(toRead, "read")));
+        const viaRule9 = !strong.length && !search1ByModelName(label);
+        pages.push(...(await readHits(toRead, viaRule9 ? "rule9" : "read")));
 
         // ---- extract facts from the pages read so far (model call 1)
         cands = await extractInto(pages);
@@ -830,6 +903,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
           tick();
           const rc = await readPage(target, budget);
           if (!rc) continue;
+          noteProviderError(rc.value, "variant");
           seen.add(target);
           const image = rc.value.statusCode === 200 && !rc.value.refused ? verifiedImage("", rc.value) : "";
           logs.push({
@@ -920,6 +994,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         colour: c.colour || c.features.colour,
         department: c.department,
         different_colour: c.different_colour,
+        type_differs_from_guess: !!c.type_differs_from_guess,
         evidence: c.evidence,
         page_code: (c.references ?? []).join(" / "),
         composition: c.composition ?? "",
@@ -945,10 +1020,17 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
     // ---- results (service key)
     const level: MatchLevel = chosen.length ? chosen.reduce((m, c) => (LEVEL_RANK[c.level] > LEVEL_RANK[m] ? c.level : m), "none" as MatchLevel) : "none";
     const single = chosen.length === 1 ? chosen[0] : null;
-    const reviewStatus = reviewStatusFor(level, chosen.length, duplicates.length > 0, !!(item.category || single?.category));
+    const reviewStatus = reviewStatusFor(
+      level,
+      chosen.length,
+      duplicates.length > 0,
+      !!(item.category || single?.category),
+      chosen.some((c) => c.type_differs_from_guess)
+    );
 
     let catalogId: string | null = single?.catalog_id ?? null;
-    if (single && !catalogId && STRONG.includes(single.level) && label.style_code && (label.brand || single.brand)) {
+    // A page flagged type_differs_from_guess is not cached until the user accepts it.
+    if (single && !catalogId && STRONG.includes(single.level) && !single.type_differs_from_guess && label.style_code && (label.brand || single.brand)) {
       catalogId = await upsertCatalog(admin, {
         brand: label.brand || single.brand,
         style_code: label.style_code,
@@ -993,6 +1075,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         candidates: chosen.map((c) => ({
           url: c.url,
           name: c.name,
+          stage: c.stage,
           colour: c.colour || c.features.colour,
           level: c.level,
           evidence: c.evidence,
@@ -1000,6 +1083,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
           type: c.sub_category || c.category,
           department: c.department,
           different_colour: c.different_colour,
+          type_differs_from_guess: !!c.type_differs_from_guess,
           page_code: (c.references ?? []).join(" / "),
           composition: c.composition ?? "",
           image_url: c.image_url,
@@ -1052,9 +1136,17 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         stage_found: stageFound,
         credits_used: budget.credits,
         model_calls: budget.modelCalls,
+        model_input_tokens: budget.inputTokens,
+        model_output_tokens: budget.outputTokens,
+        provider_errors: providerErrors,
+        // a read that failed even after the retry (or was not retried)
+        provider_error_unrecovered: providerErrors.filter((e) => !e.recovered).length,
+        extract_failed: extractFailed,
         cap_hit: budget.capHit,
         search2_needed: search2Needed,
         search2_found: search2Found,
+        // the step whose page each offered candidate came from (eval report)
+        found_by: (resultRow.candidate?.candidates ?? []).map((c: any) => c.stage),
         link_check: linkChecks,
         duplicate_of: duplicates.map((d) => d.id),
         total_cost_usd: Number(totalCost.toFixed(6)),

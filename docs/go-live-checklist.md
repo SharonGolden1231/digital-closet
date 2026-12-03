@@ -16,7 +16,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 
 ## B. Production setup (in order)
 - [ ] New Supabase Pro project in a US region (the current production project "Digital Closet production" is in Tokyo, ap-northeast-1, and has no users).
-- [ ] Apply ALL migration files in supabase/migrations/ to the new project, in filename order, starting from 20261013130000_phase1_foundation.sql (16 files as of 2026-11-30, the last being 20261130120000_batch_upload.sql). main never received phases 1, 2a, 2b, 3a and 3b, so nothing can be assumed to exist.
+- [ ] Apply ALL migration files in supabase/migrations/ to the new project, in filename order, starting from 20261013130000_phase1_foundation.sql (17 files as of 2026-12-03, the last being 20261201120000_value_sources.sql). main never received phases 1, 2a, 2b, 3a and 3b, so nothing can be assumed to exist.
 - [ ] Run the preview test against production on an iPhone as well as a computer (invite sign-up, request access + approve + joined label, consent, intro questions, two-account check, delete + cancel, purge dry run) before any invite is sent.
 - [ ] Production environment variables in Vercel: own CRON_SECRET (separate from preview), own CONSENT_HASH_KEY (new, kept in the password manager; losing it makes archived consent unmatchable), Supabase URL and keys of the NEW project, Anthropic key with a spend limit, PostHog key for production.
 - [ ] Supabase Authentication > URL Configuration: Site URL and Redirect URLs for the production address (password reset links land there).
@@ -28,7 +28,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - [ ] Purge dry run on production after deploy; confirm the nightly job runs.
 - [ ] Rate limits on login and AI routes (request-access already limited to 5 per network per hour); backups on.
 - [ ] Old Tokyo production project: pause or delete after the new one is live (it holds no users).
-- [ ] Choose the Firecrawl plan before the pilot; set the real price per credit in the lookup cost constant (testing uses the free allowance and a placeholder $0.005/credit).
+- [ ] Choose the Firecrawl plan before the pilot; set the real price per credit in the lookup cost constant (testing uses the free allowance and a placeholder $0.005/credit). Check the plan's price per credit keeps a 6-credit item under $0.01 (on Hobby it may not).
 
 ## C. Legal and store (with the lawyer)
 - [ ] Privacy policy and terms published on the domain (AI use, analytics, measurements, consent archive retention, waiting-list emails of non-users, subprocessors: Supabase, Vercel, Anthropic, Firecrawl, PostHog EU, email provider).
@@ -77,7 +77,7 @@ Rules to confirm:
 - Videos (TikTok/Instagram reels): reference link only, never a picture source
 - Blocked: .ir domains and torob.com; never get around a site's anti-bot protection
 - Web pictures are shown by link to the source, never stored; weekly link check; icon fallback and "Picture no longer available — take a photo?" when a link breaks; pictures load without sending the referring page
-- Cost cap per item (decided 2026-11-30): max 6 Firecrawl credits (was 5; raised 2026-12-03 so rule 9 and search 2 can both run) + 2 small-model calls; plain page reads only (no question/JSON formats); cache and direct routes (e.g. Inditex barcode → product address) before any search; cost recorded per call in match_attempts.cost_usd
+- Cost cap per item (decided 2026-11-30): max 6 Firecrawl credits (was 5; raised 2026-12-03 so rule 9 and search 2 can both run) + 2 small-model calls; plain page reads only (no question/JSON formats); cache and direct routes (e.g. Inditex barcode → product address) before any search; cost recorded per call in match_attempts.cost_usd. Cap 6 kept (Sharon 2026-12-03): vs cap 5, +15 credits for +2 pictures (7 vs 5 pictures; 9.14 vs 9.80 credits per picture).
 - Brand and category sources: label | product_page | user | guess; product page may fill brand and replace a guessed category only for exact / other colour / same model matches (decided 2026-11-30).
 Open questions:
 - Decided 2026-11-30: Tags mode does not ask for a garment photo; full design in docs/design/batch-upload.md
@@ -86,6 +86,7 @@ Open questions:
 - REVISIT BEFORE GO-LIVE (Sharon 2026-11-30): how often the second, description-based search is needed, and how often the cost cap ends an item as "No picture found" when a second search might have found it. Measure on the preview test; if the share is material, raise the cap or change the search order.
 - Search engine coverage (Sharon 2026-12-01): Firecrawl's search index misses pages Google has (e.g. Vince V803679902 on Poshmark, a 'noindex' page). Track misses with scripts/lookup-eval/misses.ts; Sharon checks them manually on Google; decide on a Google-based search API for the code search before go-live, based on how many Google finds we miss.
 - Renumbered products (Sharon 2026-12-03): when a brand sells the same product under a new reference, treat it as same model with a note 'brand changed the code', only if the name, garment type and fabric composition all match. Collect examples via the misses list (renumbered column), then decide.
+- Search results drift (2026-12-03): the same queries returned different pages on 12-01 and 12-03, and 3964 Aritzia and 3971 AEO lost their pictures. Track via the misses list; input to the Google search API decision.
 - Revisit label model before go-live: Opus (pilot) vs Haiku with escalation, on pilot match_attempts data (2026-11-30: Opus 94% style code vs Haiku 80%, $0.027 vs $0.0013 per item).
 
 ## In progress (not yet tested on preview)

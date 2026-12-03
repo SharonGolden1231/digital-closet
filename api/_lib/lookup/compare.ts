@@ -98,5 +98,6 @@ export function mergeSame(a: Candidate, b: Candidate): Candidate {
     brand: picture.brand || proof.brand,
     category: proof.category || picture.category,
     sub_category: proof.sub_category || picture.sub_category,
+    type_differs_from_guess: !!(a.type_differs_from_guess || b.type_differs_from_guess),
   };
 }

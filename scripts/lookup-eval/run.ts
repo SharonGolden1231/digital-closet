@@ -238,6 +238,21 @@ function writeTrace(id: string, label: any, rows: any[], item: any) {
   T.push("", `Item after lookup: match_level ${item?.match_level}, review_status ${item?.review_status}, category ${item?.category}/${item?.subcategory} (${item?.category_source})`, "");
 }
 
+// --fc-credits: read the team's remaining Firecrawl credits before and after
+// each item (3 s after it, billing lags), to compare real billing with what
+// the lookup counted (e.g. failed reads). Key never printed.
+const FC_CREDITS = process.argv.includes("--fc-credits");
+async function fcRemaining(): Promise<number | null> {
+  try {
+    const r = await fetch("https://api.firecrawl.dev/v2/team/credit-usage", { headers: { Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}` } });
+    const n = Number((await r.json())?.data?.remainingCredits);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+const accountBilled = new Map<string, number | null>();
+
 // ---------- run ----------
 const admin = createClient(SUPA_URL, SERVICE, { auth: { persistSession: false, autoRefreshToken: false } });
 const { default: handler } = await import("../../api/lookup-item.ts");
@@ -288,6 +303,7 @@ try {
     if (ins.error) throw new Error(`insert ${ev.id} failed: ${ins.error.message}`);
     const itemId = ins.data.id;
 
+    const fcBefore = FC_CREDITS ? await fcRemaining() : null;
     const started = Date.now();
     let http = 0;
     let body: any = null;
@@ -304,7 +320,12 @@ try {
       error = e?.message ?? String(e);
     }
     const ms = Date.now() - started;
-    const item = (await admin.from("closet_items").select("*").eq("id", itemId).single()).data;
+    if (FC_CREDITS) {
+      await new Promise((r) => setTimeout(r, 3_000));
+      const fcAfter = await fcRemaining();
+      accountBilled.set(ev.id, fcBefore !== null && fcAfter !== null ? fcBefore - fcAfter : null);
+    }
+    const item =(await admin.from("closet_items").select("*").eq("id", itemId).single()).data;
     const rows = (await admin.from("match_attempts").select("*").eq("item_id", itemId).order("created_at")).data ?? [];
     if (item?.catalog_id) catalogIds.add(item.catalog_id);
     const result = rows.find((r: any) => r.decode_method === "lookup:result");
@@ -364,8 +385,26 @@ function verdict(o: Outcome): { v: string; wrong: boolean } {
   const top = Math.max(...o.key.levels.map((l: MatchLevel) => LEVEL_RANK[l]));
   return LEVEL_RANK[level] > top
     ? { v: `HIGHER than expected (${level}): check the evidence`, wrong: false }
-    : { v: `miss (${level})`, wrong: false };
+    : { v: `miss (${level}) · ${missCause(o)}`, wrong: false };
 }
+// A miss is the provider's when a Firecrawl read failed and stayed failed
+// after the retry; otherwise it is our logic (search, rules, extract).
+function missCause(o: Outcome): string {
+  const r = result(o);
+  const pe: any[] = (r.provider_errors ?? []).filter((e: any) => !e.recovered);
+  if (pe.length) return `provider_error (${pe.map((e) => `${host(e.url)} ${e.status}${e.code ? " " + e.code : ""}`).join(", ")})`;
+  return `our logic${r.extract_failed ? ` (extract_failed ${r.extract_failed})` : ""}`;
+}
+const tokens = (o: Outcome) => {
+  const r = result(o);
+  const ex = o.rows.filter((x: any) => x.candidate?.extract);
+  return {
+    input: Number(r.model_input_tokens ?? 0),
+    output: Number(r.model_output_tokens ?? 0),
+    extractCalls: ex.length,
+    extractOutput: ex.reduce((k: number, x: any) => k + Number(x.candidate?.output_tokens ?? 0), 0),
+  };
+};
 function factCheck(o: Outcome): string {
   const f = o.key.facts;
   if (!f || !o.item) return "–";
@@ -384,11 +423,34 @@ function factCheck(o: Outcome): string {
   return out.join("; ");
 }
 const result = (o: Outcome) => o.rows.find((r: any) => r.decode_method === "lookup:result")?.candidate ?? {};
+const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+// Picture delivered: any offered candidate (any level) with a picture.
+const STEP_NAME: Record<string, string> = { cache: "cache", direct: "direct", search1: "search 1", read: "search 1", rule9: "rule 9", search2: "search 2", ltk: "ltk (search 1)", dup: "duplicate", variant: "variant" };
+const delivered = (o: Outcome) => (result(o).candidates ?? []).filter((c: any) => c.level && c.level !== "none" && c.image_url);
+const foundBy = (o: Outcome) => {
+  const d = delivered(o);
+  return d.length ? [...new Set(d.map((c: any) => STEP_NAME[c.stage] ?? c.stage ?? "?"))].join(", ") : "–";
+};
+// Firecrawl credits per step (search = 2, read = 1, failed read 0), from the step rows.
+const creditSteps = (o: Outcome) => {
+  const by = new Map<string, number>();
+  for (const r of o.rows) {
+    const c = r.candidate ?? {};
+    if (r.decode_method === "lookup:result" || c.extract || r.decode_method === "lookup:compare") continue;
+    const cr = Math.round(Number(r.cost_usd ?? 0) / FIRECRAWL_USD_PER_CREDIT);
+    if (!cr) continue;
+    const m = r.decode_method.replace("lookup:", "");
+    const step = m === "read" ? `${STEP_NAME[c.stage] ?? c.stage ?? "read"} read` : STEP_NAME[m] ?? m;
+    by.set(step, (by.get(step) ?? 0) + cr);
+  }
+  return [...by].map(([k, v]) => `${k} ${v}`).join(", ") || "none";
+};
 const linkText = (o: Outcome) => {
   const lc = result(o).link_check ?? [];
   return lc.length ? lc.map((x: any) => `${x.ok ? "ok" : "failed"} ${x.status}`).join(", ") : "–";
 };
 
+const OLD_PICS = ["3964", "3972", "3968", "3960", "3965", "3961", "3971", "3973"];
 const L: string[] = [];
 const n = outcomes.length;
 const sum = (f: (o: Outcome) => number) => outcomes.reduce((k, o) => k + f(o), 0);
@@ -404,13 +466,29 @@ L.push("");
 L.push(`- Credits: ${totalCredits} total, ${(totalCredits / (n || 1)).toFixed(2)} per item · model calls: ${sum((o) => o.modelCalls)} · model cost $${totalModelUsd.toFixed(4)}`);
 L.push(`- Cost: $${(sum((o) => o.firecrawlUsd) + totalModelUsd).toFixed(4)} total, $${((sum((o) => o.firecrawlUsd) + totalModelUsd) / (n || 1)).toFixed(4)} per item (Firecrawl $${sum((o) => o.firecrawlUsd).toFixed(4)} + model $${totalModelUsd.toFixed(4)})`);
 L.push(`- As expected: ${outcomes.filter((o) => verdict(o).v.startsWith("ok") || verdict(o).v === "as expected").length}/${n} · misses: ${outcomes.filter((o) => verdict(o).v.startsWith("miss")).length} · higher than expected (check): ${outcomes.filter((o) => verdict(o).v.startsWith("HIGHER")).length} · **WRONG: ${wrong.length}**${wrong.length ? " (" + wrong.map((o) => o.id).join(", ") + ")" : ""}`);
+{
+  const misses = outcomes.filter((o) => verdict(o).v.startsWith("miss"));
+  const prov = misses.filter((o) => missCause(o).startsWith("provider_error"));
+  const t = outcomes.map(tokens);
+  const calls = t.reduce((k, x) => k + x.extractCalls, 0);
+  const out = t.reduce((k, x) => k + x.extractOutput, 0);
+  L.push(`- Misses by cause: our logic ${misses.length - prov.length}${misses.length - prov.length ? " (" + misses.filter((o) => !prov.includes(o)).map((o) => o.id).join(", ") + ")" : ""} · provider_error ${prov.length}${prov.length ? " (" + prov.map((o) => o.id).join(", ") + ")" : ""}`);
+  L.push(`- Haiku tokens: input ${t.reduce((k, x) => k + x.input, 0)}, output ${t.reduce((k, x) => k + x.output, 0)} · page-facts calls ${calls}, average output ${calls ? (out / calls).toFixed(0) : "–"} tokens per call · extract_failed on ${outcomes.filter((o) => result(o).extract_failed).map((o) => o.id).join(", ") || "none"}`);
+}
+{
+  const pics = outcomes.filter((o) => delivered(o).length);
+  L.push(`- **Pictures delivered: ${pics.length}/${n}** (${pics.map((o) => o.id).join(", ") || "none"}) · **credits per delivered picture: ${pics.length ? (totalCredits / pics.length).toFixed(2) : "–"}**`);
+  L.push(`- Compared with the 2026-12-01 run: 51 credits, 8 pictures (3964, 3972, 3968, 3960, 3965, 3961, 3971, 3973), 6.38 credits per picture → now ${totalCredits} credits, ${pics.length} pictures` +
+    ` (gained: ${pics.filter((o) => !OLD_PICS.includes(o.id)).map((o) => o.id).join(", ") || "none"}; lost: ${OLD_PICS.filter((id) => outcomes.some((o) => o.id === id) && !pics.some((o) => o.id === id)).join(", ") || "none"})`);
+  const none = outcomes.filter((o) => !delivered(o).length && o.credits > 0);
+  L.push(`- No picture, credits spent: ${none.map((o) => `${o.id} (${o.credits}: ${creditSteps(o)})`).join("; ") || "none"}`);
+}
 L.push(`- Cap hit on: ${outcomes.filter((o) => result(o).cap_hit).map((o) => `${o.id} (${result(o).cap_hit === true ? "credits" : result(o).cap_hit})`).join(", ") || "none"} · timeouts (202): ${outcomes.filter((o) => o.http === 202).map((o) => o.id).join(", ") || "none"}`);
 L.push("");
 L.push("## Per item");
 L.push("");
-L.push("| Item | Test | Expected | Level reached | Verdict | Stage found | Review status | Credits | Model calls | Cost | Cap hit | Link check | Time | Facts | Source / reason |");
-L.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
-const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+L.push("| Item | Test | Expected | Level reached | Verdict | Picture delivered | Found by | Credits (by step) | Stage found | Review status | Model calls | Cost | Cap hit | Link check | Time | Facts | Source / reason |");
+L.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 for (const o of outcomes) {
   const r = result(o);
   const cost = o.firecrawlUsd + o.modelUsd;
@@ -419,8 +497,8 @@ for (const o of outcomes) {
     ? cands.map((c, i) => `${i + 1}. [${host(c.url)}](${c.url}) ${String(c.name || "").replace(/\|/g, "/")}${c.colour ? ` (${c.colour})` : ""}`).join("<br>")
     : r.url ? `[${r.domain}](${r.url}) ${String(r.reason ?? "").replace(/\|/g, "/")}` : `– ${String(r.reason ?? r.error ?? "").replace(/\|/g, "/")}`;
   L.push(
-    `| ${o.id} | ${o.key.test} | ${o.key.levels.join(" / ")}${o.key.first_candidate_contains ? ` (first: ${o.key.first_candidate_contains})` : ""} | ${o.item?.match_level ?? "-"} | ${verdict(o).v} | ${r.stage_found ?? "-"} | ${o.item?.review_status ?? "-"} | ` +
-      `${o.credits} | ${o.modelCalls} | $${cost.toFixed(4)} | ${r.cap_hit || "no"} | ${linkText(o)} | ${(o.ms / 1000).toFixed(1)} s | ${factCheck(o)} | ${source} |`
+    `| ${o.id} | ${o.key.test} | ${o.key.levels.join(" / ")}${o.key.first_candidate_contains ? ` (first: ${o.key.first_candidate_contains})` : ""} | ${o.item?.match_level ?? "-"} | ${verdict(o).v} | ${delivered(o).length ? "yes" : "no"} | ${foundBy(o)} | ${o.credits} (${creditSteps(o)}) | ${r.stage_found ?? "-"} | ${o.item?.review_status ?? "-"} | ` +
+      `${o.modelCalls} | $${cost.toFixed(4)} | ${r.cap_hit || "no"} | ${linkText(o)} | ${(o.ms / 1000).toFixed(1)} s | ${factCheck(o)} | ${source} |`
   );
 }
 L.push("");
@@ -488,6 +566,40 @@ for (const o of outcomes) {
   L.push(`| ${o.id} | ${l.brand || "–"} | ${l.style_code || "–"} | ${l.color_code || "–"} | ${l.barcode || "–"} | ${l.size || "–"} | ${l.model_name || "–"} | ${l.garment_colour || "–"} (${l.garment_colour_from}) | ${l.pattern || "–"} | ${l.category}/${l.sub_category || "-"} (${l.category_source}) |`);
 }
 L.push("");
+// --json <file>: per-item numbers for the cost check (no keys, no user ids).
+const JSON_FILE = arg("--json");
+if (JSON_FILE) {
+  writeFileSync(
+    JSON_FILE,
+    JSON.stringify(
+      outcomes.map((o) => ({
+        id: o.id,
+        level: o.item?.match_level ?? null,
+        review_status: o.item?.review_status ?? null,
+        category: `${o.item?.category ?? ""}/${o.item?.subcategory ?? ""} (${o.item?.category_source ?? ""})`,
+        verdict: verdict(o).v,
+        wrong: verdict(o).wrong,
+        credits: o.credits,
+        picture_delivered: delivered(o).length > 0,
+        found_by: foundBy(o),
+        credit_steps: creditSteps(o),
+        account_billed: accountBilled.has(o.id) ? accountBilled.get(o.id) : undefined,
+        model_calls: o.modelCalls,
+        model_usd: o.modelUsd,
+        ...tokens(o),
+        provider_errors: result(o).provider_errors ?? [],
+        extract_failed: result(o).extract_failed ?? 0,
+        cap_hit: result(o).cap_hit ?? false,
+        candidates: (result(o).candidates ?? []).map((c: any) => ({ url: c.url, name: c.name, level: c.level, type: c.type, colour: c.colour, type_differs_from_guess: !!c.type_differs_from_guess, reason: c.reason })),
+        considered: (result(o).considered ?? []).map((c: any) => ({ url: c.url, name: c.name, level: c.level, type: c.type, reason: c.reason, dropped: c.dropped })),
+        ms: o.ms,
+      })),
+      null,
+      2
+    )
+  );
+  console.log(`Per-item JSON written to ${JSON_FILE}.`);
+}
 if (TRACE_FILE) {
   writeFileSync(TRACE_FILE, "# Lookup trace\n\n" + traceOut.join("\n"));
   console.log(`Trace written to ${TRACE_FILE}.`);

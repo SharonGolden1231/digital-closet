@@ -10,6 +10,7 @@ import {
   Budget,
   CREDITS_PAGE_READ,
   CREDITS_SEARCH_10,
+  MAX_CREDITS_PER_ITEM,
   stepTimeoutMs,
 } from "./budget.js";
 import { productCode } from "./extract.js";
@@ -32,8 +33,22 @@ export interface PageRead {
   markdown: string;
   title: string;
   ogImage: string;
-  refused: boolean; // Firecrawl could not read it; never retried
+  refused: boolean; // the SITE refused (401/403/429); never retried
+  // Firecrawl itself failed (5xx, 408, 400, or no answer): not our miss.
+  // Retried once after 1 s when the time budget allows.
+  providerError?: { status: number; code: string; retried: boolean; retryStatus?: number; recovered: boolean };
 }
+
+// Firecrawl answers that are the provider's failure, not the page's or ours
+// (eval 2026-12-03: eBay 500 SCRAPE_ALL_ENGINES_FAILED, Oysho 408 / 400).
+// 0 = no answer (network error or our fetch timeout).
+export function isProviderError(status: number): boolean {
+  return status === 0 || status === 400 || status === 408 || status >= 500;
+}
+
+export const PROVIDER_RETRY_DELAY_MS = 1_000;
+// A retry is only worth it with time for the wait plus a short read.
+export const PROVIDER_RETRY_MIN_MS = PROVIDER_RETRY_DELAY_MS + 4_000;
 
 export interface PaidCall<T> {
   value: T;
@@ -108,11 +123,43 @@ export async function searchWeb(query: string, budget: Budget): Promise<PaidCall
 }
 
 // One plain page read (markdown). Returns null when the budget refuses it.
+// A provider failure (5xx, 408, 400, no answer) is tried once more after 1 s
+// if the time budget and a credit allow; otherwise the caller moves on to the
+// next candidate. Either way the page carries `providerError` for the log.
 export async function readPage(url: string, budget: Budget): Promise<PaidCall<PageRead> | null> {
+  const first = await readPageOnce(url, budget);
+  if (!first) return null;
+  const http = first.httpStatus;
+  if (!isProviderError(http)) return first.call;
+  const err = { status: http, code: first.code, retried: false, recovered: false };
+  first.call.value.providerError = err;
+  if (budget.msLeft() < PROVIDER_RETRY_MIN_MS || budget.credits + CREDITS_PAGE_READ > MAX_CREDITS_PER_ITEM) {
+    return first.call;
+  }
+  await new Promise((r) => setTimeout(r, PROVIDER_RETRY_DELAY_MS));
+  const second = await readPageOnce(url, budget);
+  if (!second) return first.call;
+  const recovered = !isProviderError(second.httpStatus);
+  second.call.value.providerError = { ...err, retried: true, retryStatus: second.httpStatus, recovered };
+  return {
+    value: second.call.value,
+    credits: first.call.credits + second.call.credits,
+    costUsd: first.call.costUsd + second.call.costUsd,
+    ms: first.call.ms + PROVIDER_RETRY_DELAY_MS + second.call.ms,
+  };
+}
+
+async function readPageOnce(
+  url: string,
+  budget: Budget
+): Promise<{ call: PaidCall<PageRead>; httpStatus: number; code: string } | null> {
   if (!budget.canSpendCredits(CREDITS_PAGE_READ)) return null;
   const started = Date.now();
   const page: PageRead = { url, finalUrl: url, statusCode: 0, markdown: "", title: "", ogImage: "", refused: true };
   let charged = CREDITS_PAGE_READ;
+  let httpStatus = 0;
+  let code = "";
+  let lastJson: any = null;
   try {
     const { status, json } = await firecrawlPost(
       "/scrape",
@@ -127,6 +174,9 @@ export async function readPage(url: string, budget: Budget): Promise<PaidCall<Pa
       },
       stepTimeoutMs(budget, READ_TIMEOUT_MS + 1_000)
     );
+    httpStatus = status;
+    lastJson = json;
+    code = String(json?.code ?? "").slice(0, 60);
     charged = creditsCharged(json, CREDITS_PAGE_READ);
     const md = json?.data?.metadata ?? {};
     if (status === 200 && json?.success !== false && json?.data) {
@@ -142,10 +192,23 @@ export async function readPage(url: string, budget: Budget): Promise<PaidCall<Pa
     }
   } catch (e: any) {
     if (e?.name === "LookupTimeout") throw e;
+    code = String(e?.name ?? "error").slice(0, 60);
     console.error("Lookup page read error:", e?.name ?? "error");
   }
+  if (isProviderError(httpStatus)) {
+    page.refused = false; // Firecrawl failed, not the site
+    // Firecrawl does not bill a read that returned no document (docs
+    // "When credits are charged"; account check 2026-12-03: 400 and failed
+    // reads left the balance unchanged). So a 5xx / 408 / 400 answer counts
+    // only what Firecrawl reports, else 0, and does not use up the cap. No
+    // answer at all (our own timeout) still counts: the job may have run.
+    if (httpStatus !== 0) {
+      const reported = Number(lastJson?.creditsUsed ?? lastJson?.data?.metadata?.creditsUsed);
+      charged = Number.isFinite(reported) && reported >= 0 ? reported : 0;
+    }
+  }
   const costUsd = budget.addCredits(charged);
-  return { value: page, credits: charged, costUsd, ms: Date.now() - started };
+  return { call: { value: page, credits: charged, costUsd, ms: Date.now() - started }, httpStatus, code };
 }
 
 // ---------- queries ----------
