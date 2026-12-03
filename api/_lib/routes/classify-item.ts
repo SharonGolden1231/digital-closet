@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { requireUser, validImage } from "./_lib/gate.js";
+import { requireUser, validImage } from "../gate.js";
 
 const client = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,

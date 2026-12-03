@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getAdminClient } from "./_lib/gate.js";
+import { getAdminClient } from "../gate.js";
 
 // Public route: join the waiting list. Always answers the same way for a valid
 // request (whether or not the email already asked), so it reveals nothing.
@@ -54,7 +54,7 @@ export default async function handler(req: any, res: any) {
     return res.status(405).json({ error: "Method not allowed" });
   }
   const v = validateRequest(req.body);
-  if (!v.ok) return res.status(400).json({ error: v.error });
+  if (v.ok === false) return res.status(400).json({ error: v.error });
 
   // Bots get the normal answer and nothing is stored.
   if (v.bot) return res.status(200).json({ ok: true });

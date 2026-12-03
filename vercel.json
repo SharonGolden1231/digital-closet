@@ -8,6 +8,15 @@
       "maxDuration": 30
     }
   },
+  "rewrites": [
+    { "source": "/api/redeem-invite", "destination": "/api/access?op=redeem-invite" },
+    { "source": "/api/request-access", "destination": "/api/access?op=request-access" },
+    { "source": "/api/tag-scan", "destination": "/api/label?op=tag-scan" },
+    { "source": "/api/label-read", "destination": "/api/label?op=label-read" },
+    { "source": "/api/classify-item", "destination": "/api/label?op=classify-item" },
+    { "source": "/api/account", "destination": "/api/user?op=account" },
+    { "source": "/api/profile", "destination": "/api/user?op=profile" }
+  ],
   "crons": [
     {
       "path": "/api/purge",
