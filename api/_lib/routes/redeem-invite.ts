@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getAdminClient } from "./_lib/gate.js";
+import { getAdminClient } from "../gate.js";
 
 // Public route: creates an account for someone holding a valid invite code.
 // Sign-ups stay switched OFF in Supabase; only this route (using the server

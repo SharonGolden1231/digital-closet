@@ -24,7 +24,7 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 - [ ] Sharon's production account (sharongol1231@gmail.com): admin flag on, email confirmed, 3 personal invite codes issued. The only account that gets codes by hand.
 - [ ] Merge pull request #4 (Sharon, in GitHub), then confirm the production deploy is ready.
 - [ ] First wave: Sharon creates founder codes with admin-cap or approves waiting-list requests, and sends the codes personally.
-- [ ] Vercel Pro (the free plan is for non-commercial use).
+- [ ] Upgrade Vercel to Pro before the pilot: Hobby is for non-commercial use and allows 12 functions (merged down to 8 on 2026-12-03).
 - [ ] Purge dry run on production after deploy; confirm the nightly job runs.
 - [ ] Rate limits on login and AI routes (request-access already limited to 5 per network per hour); backups on.
 - [ ] Old Tokyo production project: pause or delete after the new one is live (it holds no users).

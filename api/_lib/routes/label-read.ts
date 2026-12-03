@@ -1,11 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { getAdminClient, requireUser, validImage } from "./_lib/gate.js";
+import { getAdminClient, requireUser, validImage } from "../gate.js";
 import {
   DEFAULT_LABEL_MODEL,
   LabelImage,
   runLabelRead,
-} from "./_lib/label-prompt.js";
-import { applyBarcodeChecks } from "./_lib/label-checks.js";
+} from "../label-prompt.js";
+import { applyBarcodeChecks } from "../label-checks.js";
 
 // Label reading v2 (batch upload): 1–3 label photos of ONE item → one result.
 // No database writes to closet_items here; each call is logged to

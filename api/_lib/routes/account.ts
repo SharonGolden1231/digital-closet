@@ -1,5 +1,5 @@
-import { verifyUser, currentConsentVersion } from "./_lib/gate.js";
-import { userClient } from "./_lib/closet.js";
+import { verifyUser, currentConsentVersion } from "../gate.js";
+import { userClient } from "../closet.js";
 
 // Signed-in account actions, all performed AS THE USER (row-level security
 // and the database functions use the caller's own identity):

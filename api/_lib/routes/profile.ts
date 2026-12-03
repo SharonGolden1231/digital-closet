@@ -1,8 +1,8 @@
-import { verifyUser } from "./_lib/gate.js";
-import { userClient, COLOR_HEX } from "./_lib/closet.js";
+import { verifyUser } from "../gate.js";
+import { userClient, COLOR_HEX } from "../closet.js";
 // Same names and ranges as the Fit screen and its (i) text.
-import { MEASURE_KEYS, RANGES, inRange, rangeError } from "../shared/bodyRanges.js";
-import type { RangeKey } from "../shared/bodyRanges.js";
+import { MEASURE_KEYS, RANGES, inRange, rangeError } from "../../../shared/bodyRanges.js";
+import type { RangeKey } from "../../../shared/bodyRanges.js";
 
 // The signed-in user's intro answers (style profile), optional body
 // measurements and admin flag.

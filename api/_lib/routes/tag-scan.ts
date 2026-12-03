@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { requireUser, validImage } from "./_lib/gate.js";
+import { requireUser, validImage } from "../gate.js";
 import {
   CLASSIFICATION_RULES,
   JSON_ONLY,
@@ -8,7 +8,7 @@ import {
   STRUCTURE_RULES,
   parseModelJson,
   responseText,
-} from "./_lib/label-prompt.js";
+} from "../label-prompt.js";
 const client = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
 });
