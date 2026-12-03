@@ -130,6 +130,18 @@ try {
   await rejects('invalid color value refused',
     admin.from('closet_items').insert({ ...base, display_image_source: 'user_original', color_hex: 'red' }));
 
+  console.log('\n--- 2b. Brand / category sources (20261201120000_value_sources) ---');
+  for (const col of ['brand_source', 'category_source']) {
+    for (const v of ['label', 'product_page', 'user', 'guess']) {
+      await accepts(`${col} = '${v}' accepted`,
+        admin.from('closet_items').insert({ ...base, display_image_source: 'user_original', [col]: v }));
+    }
+    await rejects(`${col} outside the four sources refused`,
+      admin.from('closet_items').insert({ ...base, display_image_source: 'user_original', [col]: 'web' }), /check constraint/i);
+    await rejects(`${col} refuses a wrong case ('Label')`,
+      admin.from('closet_items').insert({ ...base, display_image_source: 'user_original', [col]: 'Label' }), /check constraint/i);
+  }
+
   console.log('\n--- 3. Catalog images need provenance ---');
   await rejects('catalog image refused without source and retrieval time',
     admin.from('product_catalog').insert({ brand: 'GUARD-TEST', style_code: stamp + 'b', image_url: 'https://example.com/a.jpg' }));

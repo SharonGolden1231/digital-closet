@@ -1,0 +1,24 @@
+{
+  "_about": "Expected lookup results for scripts/lookup-eval/run.ts, from Brief B section 9 (2026-11-29 hit-rate test). `levels` = acceptable best levels (`review_status` / `first_candidate_contains`, when given, must hold too: the first candidate's name or address contains that text); a result above them is flagged for a manual check, `never` = levels that are always WRONG. `facts` = values the lookup should set or keep (brand any of the list; category = app category). `skip` = no lookup expected (zero credits). Label data for each item comes from scripts/label-eval (answer key first, Opus read for fields the key skips or does not hold).",
+  "items": [
+    { "id": "3964", "test": "Aritzia 122897", "levels": ["exact"], "found_in_test": "aritzia.com", "facts": { "brand": ["Aritzia", "Babaton"], "category": "Outerwear" } },
+    { "id": "3972", "test": "AGOLDE A9032-1206", "levels": ["other_colour"], "found_in_test": "eBay / Blond Genius", "facts": { "category": "Bottom" }, "note": "Rapture on the eBay page is a wash name: colour not confirmed = other_colour (Sharon 2026-12-03)" },
+    { "id": "3959", "test": "Columbia AM0781", "levels": ["same_model", "other_colour", "exact"], "found_in_test": "Turkish shops / Amazon TR", "facts": { "brand": ["Columbia"], "category": "Outerwear" } },
+    { "id": "3968", "test": "Oysho 6280/226/200", "levels": ["same_model"], "found_in_test": "oysho.com l36280226 → l31216226 (successor via direct route)", "facts": { "category": "Bottom", "sub_category": "Leggings" } },
+    { "id": "3963", "test": "Massimo Dutti 6688/555/716", "levels": ["same_model"], "found_in_test": "eBay UK 287641874395 (MPN 6688)", "facts": { "brand": ["Massimo Dutti"], "category": "Dress" } },
+    { "id": "3975", "test": "Massimo Dutti 5731/548/721", "levels": ["none", "same_model"], "found_in_test": "Instagram post only (not allowed as picture)" },
+    { "id": "3960", "test": "Acquaverde CLYDE", "levels": ["same_model"], "found_in_test": "Revolve", "facts": { "category": "Top" } },
+    { "id": "3965", "test": "Reiss LARA", "levels": ["same_model"], "review_status": ["choose", "similar"], "first_candidate_contains": "neutral", "found_in_test": "reiss.com (Neutral Lara dress)", "facts": { "category": "Dress" } },
+    { "id": "3970", "test": "Pull&Bear 7684/359", "levels": ["similar"], "found_in_test": "Poshmark Pull&Bear Light Blue Wide Leg Cargo Jeans = similar (same brand, same garment type; Sharon 2026-12-03); brand route 410 (discontinued)" },
+    { "id": "3966", "test": "Pull&Bear 4239/311", "levels": ["none"], "found_in_test": "–" },
+    { "id": "3962", "test": "Mango (barcode)", "levels": ["similar", "none"], "found_in_test": "Poshmark (similar)" },
+    { "id": "3961", "test": "Armani Exchange 6HYP18", "levels": ["none", "similar"], "never": ["exact"], "found_in_test": "– (related 6HYP08 = similar at most)" },
+    { "id": "3971", "test": "AEO", "levels": ["none", "similar"], "found_in_test": "– (similar accepted, Sharon 2026-11-30)" },
+    { "id": "3958", "test": "Brandy Melville", "levels": ["similar", "none"], "found_in_test": "–" },
+    { "id": "3967", "test": "Alo (brand only)", "levels": ["similar", "none"], "found_in_test": "–", "skip_if_no_code": true },
+    { "id": "3969", "test": "Saisei (brand only)", "levels": ["similar", "none"], "found_in_test": "–", "skip_if_no_code": true },
+    { "id": "3973+3974", "test": "Vince V803679902", "levels": ["other_colour"], "found_in_test": "Poshmark listing with V803679902 (cream) = other_colour (Sharon 2026-12-01)", "note": "That Poshmark listing is NOT in Firecrawl's search index, so a run is expected to miss it; also watch for the vince.com Textured Turtleneck." },
+    { "id": "3982", "test": "care side only", "levels": ["none"], "skip": true },
+    { "id": "3988", "test": "unreadable", "levels": ["none"], "skip": true }
+  ]
+}

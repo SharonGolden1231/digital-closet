@@ -121,6 +121,7 @@ ${JSON_ONLY}
   "color_code": "",
   "barcode": "",
   "model_name": "",
+  "garment_colour": "",
   "size_printed": "",
   "size_system": "",
   "size_equivalents": [],
@@ -142,6 +143,7 @@ ${JSON_ONLY}
   },
   "conflicts": []
 }
+garment_colour: the colour of the garment's own fabric visible around the label in the photo (a plain colour word, e.g. "Beige", "Navy"), never the colour of the label itself; empty if no garment fabric is visible.
 Status guide (the server makes the final decision from the fields): "ok" = a style code or barcode was read; "care_only" = only care symbols, composition or country, no code and no brand; "brand_only" = brand but no code; "unreadable" = a code is visible but cannot be read fully.`;
 
 export const LABEL_READ_USER_TEXT =
@@ -167,6 +169,8 @@ export interface LabelReadResult {
   // applyBarcodeChecks in label-checks.ts); never used as a barcode.
   barcode_unverified: string;
   model_name: string;
+  // Colour of the garment fabric visible around the label ("" if none).
+  garment_colour: string;
   size_printed: string;
   size_system: string;
   size_equivalents: { system: string; value: string }[];
@@ -257,6 +261,7 @@ export function normalizeLabelResult(parsed: any): LabelReadResult {
     barcode,
     barcode_unverified: "",
     model_name: str(p.model_name),
+    garment_colour: str(p.garment_colour).slice(0, 40),
     size_printed: str(p.size_printed),
     size_system: str(p.size_system),
     size_equivalents: list(p.size_equivalents, (x) =>
@@ -286,6 +291,7 @@ export function normalizeLabelResult(parsed: any): LabelReadResult {
 
   // Not a tag: return nothing that could be saved as a garment.
   if (result.status === "not_a_tag") {
+    result.garment_colour = "";
     result.classification = {
       category: "", sub_category: "", sub_category_confidence: "low",
       category_source: "guess", colors: [], pattern: "", fit: "",

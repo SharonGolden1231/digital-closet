@@ -8,3 +8,6 @@ dist
 # label eval: saved model replies (text read from Sharon's own labels) and leftovers
 scripts/label-eval/raw-outputs*.json
 scripts/label-eval/baseline-opus-run1.json
+
+# lookup misses for the manual Google check (item ids, codes, found URLs)
+docs/claude-code-trial/lookup-misses.csv

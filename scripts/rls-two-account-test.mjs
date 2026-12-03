@@ -7,6 +7,7 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createClient } from '@supabase/supabase-js';
 
 const DEV_REF = 'bkjcipqkmohpjezkybvh';
@@ -86,7 +87,30 @@ async function newUser(tag) {
   const client = mk(anon.value);
   const s = await client.auth.signInWithPassword({ email, password });
   if (s.error) throw new Error('sign-in failed: ' + s.error.message);
-  return { id: data.user.id, client };
+  return { id: data.user.id, client, token: s.data.session.access_token };
+}
+
+// Calls api/lookup-item.ts in-process (scripts/lookup-eval/call-lookup.ts via
+// tsx) as the given user. Paid-service keys are blanked: no paid call possible.
+function callLookup(token, itemId) {
+  const out = execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['--yes', 'tsx', 'scripts/lookup-eval/call-lookup.ts'], {
+    env: {
+      ...process.env,
+      SUPABASE_URL: url.value,
+      SUPABASE_SERVICE_ROLE_KEY: service.value,
+      SUPABASE_PUBLISHABLE_KEY: anon.value,
+      VITE_SUPABASE_PUBLISHABLE_KEY: anon.value,
+      REQUIRE_AI_CONSENT: '0',
+      FIRECRAWL_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      LOOKUP_TEST_TOKEN: token,
+      LOOKUP_TEST_ITEM: itemId,
+    },
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
+  const line = out.trim().split(/\r?\n/).pop();
+  return JSON.parse(line).status;
 }
 
 async function seed(table, row) {
@@ -255,6 +279,25 @@ try {
 
   check('A cannot read product_catalog', emptyOrError(await A.client.from('product_catalog').select('*')));
   check('B cannot read product_catalog', emptyOrError(await B.client.from('product_catalog').select('*')));
+
+  console.log('\n--- 7. Reference lookup and value sources (Brief B) ---');
+  const bLookup = callLookup(B.token, item.id);
+  check("B cannot call lookup-item on A's item (403/404)", bLookup === 403 || bLookup === 404, `status=${bLookup}`);
+  const aStatusNow = await admin.from('closet_items').select('review_status').eq('id', item.id).single();
+  check("B's lookup call left A's item untouched", aStatusNow.data?.review_status === null, `review_status=${aStatusNow.data?.review_status}`);
+
+  for (const col of ['brand_source', 'category_source']) {
+    await B.client.from('closet_items').update({ [col]: 'user' }).eq('id', item.id);
+    const now = await admin.from('closet_items').select(col).eq('id', item.id).single();
+    check(`B cannot change ${col} on A's item`, now.data?.[col] === null, `${col}=${now.data?.[col]}`);
+    const own = await A.client.from('closet_items').update({ [col]: 'user' }).eq('id', item.id);
+    const ownNow = await admin.from('closet_items').select(col).eq('id', item.id).single();
+    check(`A can record ${col} = 'user' on own item (positive control)`, !own.error && ownNow.data?.[col] === 'user', own.error?.message);
+    const bad = await A.client.from('closet_items').update({ [col]: 'web' }).eq('id', item.id);
+    const badNow = await admin.from('closet_items').select(col).eq('id', item.id).single();
+    check(`${col} outside label/product_page/user/guess is refused`, !!bad.error && badNow.data?.[col] === 'user',
+      bad.error ? `${col}=${badNow.data?.[col]}` : 'update was accepted');
+  }
 } catch (e) {
   fail++;
   console.log('\nFAIL  Test could not complete: ' + e.message);
