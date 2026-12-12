@@ -37,11 +37,12 @@ import {
   buildDirectUrls,
   inditexBrandForUrl,
   inditexCodes,
-  inditexFallbackQuery,
+  inditexShopHint,
   inditexStrictMatch,
   looksLikeInditexProduct,
   type InditexCodes,
 } from "./direct-routes.js";
+import { dropBlockedCountry, isBlockedCountry } from "./blocked-countries.js";
 import { findDuplicates, validBarcode, type DupMatch } from "./duplicates.js";
 import {
   barcodeInText,
@@ -80,7 +81,7 @@ export type MatchLevel = "exact" | "other_colour" | "same_model" | "similar" | "
 export type ValueSource = "label" | "product_page" | "user" | "guess";
 // "read" = a search 1 result; "rule9" = the brand-site same-type listing read
 // when no search 1 result names the code (rule 9).
-type Stage = "dup" | "cache" | "direct" | "search1" | "read" | "rule9" | "search2" | "fallback" | "ltk" | "compare" | "skip" | "none";
+type Stage = "dup" | "cache" | "direct" | "search1" | "read" | "rule9" | "search2" | "ltk" | "compare" | "skip" | "none";
 
 export const LEVEL_RANK: Record<MatchLevel, number> = { exact: 4, other_colour: 3, same_model: 2, similar: 1, none: 0 };
 const STRONG: MatchLevel[] = ["exact", "other_colour", "same_model"];
@@ -362,16 +363,22 @@ function hitText(h: SearchHit): string {
 }
 
 // Inditex (no brand) search results that may be read: strict model + fabric
-// match in the address, title or snippet. Site search: Inditex shops only.
-// Open-web fallback: any site not blocked; resale, Pinterest and Instagram
-// posts may give the picture (Sharon 2026-12-12; the brand is then only a
-// suggestion). Reels and Facebook stay excluded.
-export function inditexReadableHits(c: InditexCodes, hits: SearchHit[], fallback: boolean, seen: Set<string>): SearchHit[] {
+// match in the address, title or snippet, on any site not blocked: resale,
+// Pinterest and Instagram posts may give the picture (Sharon 2026-12-12; the
+// brand is then only a suggestion). Reels and Facebook stay excluded. The
+// same product on several Inditex shop markets (/dz/…-l05731548,
+// /sa/…-l05731548) is read once: the first one.
+export function inditexReadableHits(c: InditexCodes, hits: SearchHit[], seen: Set<string>): SearchHit[] {
+  let shopTaken = false;
   return hits.filter((h) => {
     if (isBlocked(h.url) || seen.has(normalizeUrl(h.url))) return false;
-    if (!fallback && !inditexBrandForUrl(h.url)) return false;
-    if (fallback && pictureNotAllowed(h.url) && !/(^|\.)instagram\.com$/.test(hostOf(h.url))) return false;
-    return inditexStrictMatch(c, h.url, hitText(h));
+    if (pictureNotAllowed(h.url) && !/(^|\.)instagram\.com$/.test(hostOf(h.url))) return false;
+    if (!inditexStrictMatch(c, h.url, hitText(h))) return false;
+    if (inditexBrandForUrl(h.url)) {
+      if (shopTaken) return false;
+      shopTaken = true;
+    }
+    return true;
   });
 }
 
@@ -636,6 +643,8 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
   let search2Found = false;
   // Every search sent: query, results returned, credits the provider reported.
   const searches: { stage: string; query: string; results: number; credits_reported: number | null }[] = [];
+  // No-brand Inditex label: the first strict match on an Inditex shop.
+  let ixShop: { brand: string; url: string; type_hint: string } | null = null;
   let duplicates: DupMatch[] = [];
   let resultRow: Partial<LogRow> & { candidate: any } = { candidate: {} };
   let considered: Record<string, unknown>[] = [];
@@ -766,7 +775,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
               response_ms: 0,
               cost_usd: 0,
             });
-            if (!target || seen.has(target) || isBlocked(target)) continue;
+            if (!target || seen.has(target) || isBlocked(target) || isBlockedCountry(target)) continue;
             tick();
             const rc = await readPage(target, budget);
             if (!rc) break;
@@ -839,6 +848,16 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         return out;
       };
 
+      // Every search goes through here: results from a blocked country
+      // (blocked-countries.ts) are dropped before anything else sees them.
+      // total = results the API returned; blocked = dropped domains (logged).
+      const searchAllowed = async (query: string) => {
+        const call = await searchWeb(query, budget);
+        if (!call) return null;
+        const { kept, blocked } = dropBlockedCountry(call.value);
+        return { ...call, value: kept, total: call.value.length, blocked };
+      };
+
       try {
         // ---- 2. direct brand route (1 credit per address)
         for (const url of directUrls) {
@@ -867,37 +886,34 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
 
         // ---- 3. search 1 (2 credits). Brand + code with 0 results: once
         //         more with the code alone, if a search and a page read still fit.
-        // ---- 3i. no brand + Inditex barcode (Sharon 2026-12-12): URL-form code
-        //         within the Inditex shop sites; if nothing passes the strict
-        //         model + fabric match (no result, or near-misses only), ONE
-        //         open-web fallback. At most 2 searches; no search 2.
+        // ---- 3i. no brand + Inditex barcode (Sharon 2026-12-12): ONE open-web
+        //         search for both written forms of the code. Only results with
+        //         the strict model + fabric match are read; no retry, no
+        //         search 2. A strict match on an Inditex shop gives the brand
+        //         suggestion and a type hint even if its page cannot be read.
         const ix = inditexCodes(label);
         if (ix && !quickExact() && q1) {
-          const plan: [string | null, boolean][] = [[q1, false], [inditexFallbackQuery(label), true]];
-          for (const [query, fallback] of plan) {
-            if (!query) continue;
-            if (fallback && budget.credits + CREDITS_SEARCH_10 + CREDITS_PAGE_READ > MAX_CREDITS_PER_ITEM) {
-              if (!budget.capHit) budget.capHit = "credits";
-              break;
-            }
-            tick();
-            const call = await searchWeb(query, budget);
-            if (!call) break;
-            const ok = inditexReadableHits(ix, call.value, fallback, seen);
-            searches.push({ stage: fallback ? "fallback" : "search1", query, results: call.value.length, credits_reported: call.reportedCredits ?? null });
+          tick();
+          const call = await searchAllowed(q1);
+          if (call) {
+            const ok = inditexReadableHits(ix, call.value, seen);
+            ixShop = inditexShopHint(ix, ok);
+            searches.push({ stage: "search1", query: q1, results: call.total, credits_reported: call.reportedCredits ?? null });
             logs.push({
-              decode_method: fallback ? "lookup:fallback" : "lookup:search1",
-              search_query: query,
+              decode_method: "lookup:search1",
+              search_query: q1,
               candidate: {
-                results: call.value.length,
+                results: call.total,
+                blocked_country: call.blocked,
                 passed_strict: ok.length,
                 kept: ok.slice(0, 5).map((h) => h.url),
+                inditex_shop: ixShop ? { brand: ixShop.brand, url: ixShop.url } : null,
                 credits_reported: call.reportedCredits ?? null,
               },
               response_ms: call.ms,
               cost_usd: call.costUsd,
             });
-            const got = await readHits(pickDistinct(ok, 2, seen, readTitles), fallback ? "fallback" : "read");
+            const got = await readHits(pickDistinct(ok, 2, seen, readTitles), "read");
             // The page itself must pass the strict match too (near-miss pages
             // are dropped, also from the timeout fallback list).
             const pass = got.filter((p) => inditexStrictMatch(ix, p.page.finalUrl || p.page.url, p.page.markdown));
@@ -907,21 +923,20 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
               if (i >= 0) readAll.splice(i, 1);
             }
             pages.push(...pass);
-            if (pass.length) break; // a strict match: no fallback
           }
         }
 
         let hits1: SearchHit[] = [];
         if (!ix && !quickExact() && q1) {
           tick();
-          const call = await searchWeb(q1, budget);
+          const call = await searchAllowed(q1);
           if (call) {
             hits1 = rankHits(label, call.value, seen);
-            searches.push({ stage: "search1", query: q1, results: call.value.length, credits_reported: call.reportedCredits ?? null });
+            searches.push({ stage: "search1", query: q1, results: call.total, credits_reported: call.reportedCredits ?? null });
             logs.push({
               decode_method: "lookup:search1",
               search_query: q1,
-              candidate: { results: call.value.length, kept: hits1.slice(0, 5).map((h) => h.url), credits_reported: call.reportedCredits ?? null },
+              candidate: { results: call.total, blocked_country: call.blocked, kept: hits1.slice(0, 5).map((h) => h.url), credits_reported: call.reportedCredits ?? null },
               response_ms: call.ms,
               cost_usd: call.costUsd,
             });
@@ -932,14 +947,14 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
               if (!budget.capHit) budget.capHit = "credits";
             } else {
               tick();
-              const again = await searchWeb(retry, budget);
+              const again = await searchAllowed(retry);
               if (again) {
                 hits1 = rankHits(label, again.value, seen);
-                searches.push({ stage: "search1_retry", query: retry, results: again.value.length, credits_reported: again.reportedCredits ?? null });
+                searches.push({ stage: "search1_retry", query: retry, results: again.total, credits_reported: again.reportedCredits ?? null });
                 logs.push({
                   decode_method: "lookup:search1",
                   search_query: retry,
-                  candidate: { retry_of: q1, results: again.value.length, kept: hits1.slice(0, 5).map((h) => h.url), credits_reported: again.reportedCredits ?? null },
+                  candidate: { retry_of: q1, results: again.total, blocked_country: again.blocked, kept: hits1.slice(0, 5).map((h) => h.url), credits_reported: again.reportedCredits ?? null },
                   response_ms: again.ms,
                   cost_usd: again.costUsd,
                 });
@@ -979,14 +994,14 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
               if (!budget.capHit) budget.capHit = "credits";
             } else {
               tick();
-              const call = await searchWeb(q2, budget);
+              const call = await searchAllowed(q2);
               if (call) {
                 const hits2 = rankHits(label, call.value, seen);
-                searches.push({ stage: "search2", query: q2, results: call.value.length, credits_reported: call.reportedCredits ?? null });
+                searches.push({ stage: "search2", query: q2, results: call.total, credits_reported: call.reportedCredits ?? null });
                 logs.push({
                   decode_method: "lookup:search2",
                   search_query: q2,
-                  candidate: { results: call.value.length, kept: hits2.slice(0, 5).map((h) => h.url), credits_reported: call.reportedCredits ?? null },
+                  candidate: { results: call.total, blocked_country: call.blocked, kept: hits2.slice(0, 5).map((h) => h.url), credits_reported: call.reportedCredits ?? null },
                   response_ms: call.ms,
                   cost_usd: call.costUsd,
                 });
@@ -1183,7 +1198,12 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         : {}
       : chooseChanges(item, chosen);
     // Never written here: the app shows it and saves it only on the person's tap.
-    const suggestedBrand = single ? brandSuggestion(item, single, inferredInditex) : "";
+    // An Inditex shop strict match suggests its brand even when its page could
+    // not be read (404, timeout); its title/snippet is a type hint only.
+    const suggestedBrand =
+      (single ? brandSuggestion(item, single, inferredInditex) : "") ||
+      (inferredInditex && ixShop && ixShop.brand.toLowerCase() !== realBrand(item.brand).toLowerCase() ? ixShop.brand : "");
+    const typeHint = inferredInditex && ixShop ? ixShop.type_hint : "";
     const update: Record<string, unknown> = {
       match_level: level,
       match_confidence: CONFIDENCE[level],
@@ -1226,6 +1246,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         review_status: reviewStatus,
         changes,
         brand_suggestion: suggestedBrand || null,
+        type_hint: typeHint || null,
         considered,
       },
     };
@@ -1241,6 +1262,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         candidates: chosen.map((c) => pub(c, pilot)),
         changes,
         brand_suggestion: suggestedBrand || null,
+        type_hint: typeHint || null,
         lookup: {
           stage_found: stageFound,
           credits_used: budget.credits,

@@ -249,8 +249,8 @@ export function searchableBarcode(barcode: string): string {
 //                                         RN / CA number (Sharon 2026-12-12); a bare code
 //                                         alone is never searched
 //   3b. no brand, 14-digit Inditex barcode (check digit OK, agrees with the
-//       style code) → `{MODEL}/{FABRIC} site:zara.com OR site:massimodutti.com ...`
-//       Inditex shop results only; a brand found is a suggestion only
+//       style code) → `"{MODEL}/{FABRIC}" OR "0{MODEL}{FABRIC}"` (open web,
+//       the only search; strict model + fabric match; brand only suggested)
 //   5. other barcode (not 14-digit)    → `{barcode}`
 // Supplier codes (SG, RN, PO, CA, cut) and codes made only of short digit
 // groups are never searched.
@@ -265,8 +265,8 @@ export function buildSearch1Query(label: LabelData): string | null {
   }
   if (label.brand && code) return `${clean(label.brand)} ${clean(code)}`;
   if (!label.brand && barcode.length === 13) return barcode;
-  // No brand, 14-digit Inditex barcode agreeing with the code: MODEL/FABRIC
-  // within the Inditex shop sites only (results elsewhere are dropped).
+  // No brand, 14-digit Inditex barcode agreeing with the code: both written
+  // forms of the code, open web (one search only, strict match on results).
   const inditex = inditexSearchQuery(label);
   if (inditex) return inditex;
   // No brand: the code is searched only with a narrowing field. RN / CA only

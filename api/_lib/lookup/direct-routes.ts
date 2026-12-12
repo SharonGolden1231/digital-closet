@@ -106,21 +106,33 @@ export function inditexBrandForUrl(url: string): string {
   return "";
 }
 
-// Search 1 for such a label: the URL-form code, limited to the Inditex shop
-// sites (Firecrawl honours site: with OR, verified by Sharon 2026-12-12).
+// The one search for such a label: open web, either written form of the code.
+// No site: restriction: site: + a code returned 0 results in every format
+// tested, while this query found the massimodutti.com l0MMMMFFF pages first
+// (Sharon 2026-12-12).
 export function inditexSearchQuery(label: LabelData): string | null {
   const c = inditexCodes(label);
   if (!c) return null;
-  const sites = Object.keys(INDITEX_SITES).map((d) => `site:${d}`).join(" OR ");
-  return `${inditexUrlCode(c)} ${sites}`;
+  return `"${c.model}/${c.fabric}" OR "${inditexUrlCode(c)}"`;
 }
 
-// Fallback (only when the site search gave nothing that passes the strict
-// match): one open-web search for either written form of the code.
-export function inditexFallbackQuery(label: LabelData): string | null {
-  const c = inditexCodes(label);
-  if (!c) return null;
-  return `"${c.model}/${c.fabric}" OR "${inditexUrlCode(c)}"`;
+// First search result on an Inditex shop that passes the strict match: its
+// shop gives the brand suggestion even when reading the page fails (404,
+// timeout), and its title (max 100 characters) a garment-type hint. The hint
+// is shown only; it never changes the item's type. Results from a blocked
+// country are already dropped (blocked-countries.ts), so a blocked first
+// market leaves the next allowed one first.
+export function inditexShopHint(
+  c: InditexCodes,
+  hits: { url: string; title: string; description: string }[]
+): { brand: string; url: string; type_hint: string } | null {
+  for (const h of hits) {
+    const brand = inditexBrandForUrl(h.url);
+    if (!brand || !inditexStrictMatch(c, h.url, `${h.title}\n${h.description}`)) continue;
+    const type_hint = h.title.replace(/\s+/g, " ").trim().slice(0, 100);
+    return { brand, url: h.url, type_hint };
+  }
+  return null;
 }
 
 // Product addresses to try, in order (es, then us). Empty when the brand is
