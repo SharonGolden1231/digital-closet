@@ -342,6 +342,20 @@ try {
   const aUnknown = callItemsPatch(A.token, { id: item.id, brand: 'UNKNOWN' });
   check("'UNKNOWN' (any case) is stored as 'Unknown'", aUnknown === 200 && (await brandOf())?.brand === 'Unknown',
     `status=${aUnknown} brand=${(await brandOf())?.brand}`);
+
+  // Accepting a lookup's brand suggestion ("Found: X. Use it?") is the same
+  // PATCH with the suggested brand. A's item now has brand_source 'user'.
+  const beforeAccept = await brandOf();
+  const bAccept = callItemsPatch(B.token, { id: item.id, brand: 'Suggested Co' });
+  const afterBAccept = await brandOf();
+  check("B cannot accept a brand suggestion on A's item (404, brand and source unchanged)",
+    bAccept === 404 && afterBAccept?.brand === beforeAccept?.brand && afterBAccept?.brand_source === beforeAccept?.brand_source,
+    `status=${bAccept} brand=${afterBAccept?.brand} source=${afterBAccept?.brand_source}`);
+  const aAccept = callItemsPatch(A.token, { id: item.id, brand: 'Suggested Co' });
+  const afterAAccept = await brandOf();
+  check("A can accept a brand suggestion on own item (positive control)",
+    aAccept === 200 && afterAAccept?.brand === 'Suggested Co' && afterAAccept?.brand_source === 'user',
+    `status=${aAccept} brand=${afterAAccept?.brand} source=${afterAAccept?.brand_source}`);
 } catch (e) {
   fail++;
   console.log('\nFAIL  Test could not complete: ' + e.message);

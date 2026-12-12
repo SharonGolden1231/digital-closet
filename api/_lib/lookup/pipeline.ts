@@ -203,8 +203,10 @@ export interface ItemChanges {
 export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChanges {
   const out: ItemChanges = {};
   if (!cand || !STRONG.includes(cand.level)) return out;
-  if (!realBrand(item.brand) && cand.brand) {
-    out.brand = cand.brand.slice(0, 80);
+  // A brand the person set (brand_source 'user', "Unknown" included) is never
+  // overwritten: see brandSuggestion (Sharon 2026-12-12).
+  if (!realBrand(item.brand) && realBrand(cand.brand) && item.brand_source !== "user") {
+    out.brand = realBrand(cand.brand).slice(0, 80);
     out.brand_source = "product_page";
   }
   const cat = cand.category;
@@ -229,6 +231,16 @@ export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChange
     if (item.display_image_source === "emoji") out.emoji = CATEGORY_EMOJI[cat];
   }
   return out;
+}
+
+// Brand the person set (brand_source 'user', "Unknown" included): a strong
+// match's different brand is returned as a suggestion only ("Found: X. Use
+// it?"); it is saved only when the person taps it. "" = no suggestion.
+export function brandSuggestion(item: ItemRow, cand: Candidate | null): string {
+  if (!cand || !STRONG.includes(cand.level) || item.brand_source !== "user") return "";
+  const found = realBrand(cand.brand).slice(0, 80);
+  if (!found) return "";
+  return found.toLowerCase() === realBrand(item.brand).toLowerCase() ? "" : found;
 }
 
 // Rule 4 (Sharon 2026-11-30): in "choose", when every candidate states the
@@ -1051,6 +1063,8 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         ? sourceChanges(item, single)
         : {}
       : chooseChanges(item, chosen);
+    // Never written here: the app shows it and saves it only on the person's tap.
+    const suggestedBrand = single ? brandSuggestion(item, single) : "";
     const update: Record<string, unknown> = {
       match_level: level,
       match_confidence: CONFIDENCE[level],
@@ -1092,6 +1106,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         })),
         review_status: reviewStatus,
         changes,
+        brand_suggestion: suggestedBrand || null,
         considered,
       },
     };
@@ -1106,6 +1121,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         duplicate_of: duplicates.map((d) => d.id),
         candidates: chosen.map((c) => pub(c, pilot)),
         changes,
+        brand_suggestion: suggestedBrand || null,
         lookup: {
           stage_found: stageFound,
           credits_used: budget.credits,

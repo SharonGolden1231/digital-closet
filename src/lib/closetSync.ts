@@ -346,13 +346,13 @@ export async function updateItemBrand(id: string, brand: string): Promise<string
 // "Find this item". Returns a short status for the item panel.
 export async function findThisItem(
   id: string
-): Promise<{ state: "found" | "none" | "searching"; changes: Record<string, unknown> }> {
+): Promise<{ state: "found" | "none" | "searching"; changes: Record<string, unknown>; brandSuggestion: string }> {
   const res = await authFetch("/api/lookup-item", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ item_id: id }),
   });
-  if (res.status === 202) return { state: "searching", changes: {} };
+  if (res.status === 202) return { state: "searching", changes: {}, brandSuggestion: "" };
   if (!res.ok) {
     let message = "Couldn't search for this item. Please try again.";
     try {
@@ -368,6 +368,9 @@ export async function findThisItem(
   return {
     state: found ? "found" : "none",
     changes: body?.changes && typeof body.changes === "object" ? body.changes : {},
+    // A brand found on a matched page for an item whose brand the person set:
+    // never saved by the server, offered as "Found: X. Use it?".
+    brandSuggestion: realBrand(typeof body?.brand_suggestion === "string" ? body.brand_suggestion : ""),
   };
 }
 

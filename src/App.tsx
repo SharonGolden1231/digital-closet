@@ -1916,7 +1916,7 @@ function ClosetGrid({
     fit: FitCm
   ) => Promise<ClosetItem>;
   onSaveBrand: (item: ClosetItem, brand: string) => Promise<ClosetItem>;
-  onFindItem: (item: ClosetItem) => Promise<{ item: ClosetItem; note: string }>;
+  onFindItem: (item: ClosetItem) => Promise<{ item: ClosetItem; note: string; brandSuggestion: string }>;
   shopsFor: string | null;
   defaultUnits?: SizeUnits;
 }) {
@@ -2090,7 +2090,7 @@ function ClosetGrid({
               onFind={async () => {
                 const out = await onFindItem(selected);
                 setSelected(out.item);
-                return out.note;
+                return { note: out.note, brandSuggestion: out.brandSuggestion };
               }}
             />
             <div className="space-y-2.5">
@@ -2812,7 +2812,7 @@ export default function App() {
 
   // "Find this item": runs the lookup only on the person's tap. Brand or type
   // the server filled from a matched page is copied into the closet.
-  const findItem = async (item: ClosetItem): Promise<{ item: ClosetItem; note: string }> => {
+  const findItem = async (item: ClosetItem): Promise<{ item: ClosetItem; note: string; brandSuggestion: string }> => {
     const out = await findThisItem(item.id);
     const c = out.changes as { brand?: string; category?: string; subcategory?: string | null };
     const patch: Partial<ClosetItem> = {};
@@ -2829,7 +2829,7 @@ export default function App() {
         : out.state === "searching"
         ? "Still searching. Try again in a moment."
         : "No matching product found.";
-    return { item: updated, note };
+    return { item: updated, note, brandSuggestion: out.brandSuggestion };
   };
 
   const addItem = (partial: Partial<ClosetItem>, imageUrl?: string, meta?: AddMeta) => {

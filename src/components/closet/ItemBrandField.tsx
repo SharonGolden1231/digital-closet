@@ -15,7 +15,7 @@ export function ItemBrandField({
   item: ClosetItem;
   canEdit: boolean;
   onSave: (brand: string) => Promise<void>;
-  onFind?: () => Promise<string>;
+  onFind?: () => Promise<{ note: string; brandSuggestion: string }>;
 }) {
   const brand = realBrand(item.brand);
   const [editing, setEditing] = useState(!brand);
@@ -24,6 +24,9 @@ export function ItemBrandField({
   const [error, setError] = useState("");
   const [finding, setFinding] = useState(false);
   const [findNote, setFindNote] = useState("");
+  // Brand from a matched page for a brand the person set: saved only on tap.
+  const [suggestion, setSuggestion] = useState("");
+  const [accepting, setAccepting] = useState(false);
 
   // A newly opened item starts from its own brand.
   useEffect(() => {
@@ -31,6 +34,7 @@ export function ItemBrandField({
     setValue(realBrand(item.brand));
     setError("");
     setFindNote("");
+    setSuggestion("");
   }, [item.id, item.brand]);
 
   const save = async () => {
@@ -108,8 +112,11 @@ export function ItemBrandField({
               if (!onFind) return;
               setFinding(true);
               setFindNote("");
+              setSuggestion("");
               try {
-                setFindNote(await onFind());
+                const out = await onFind();
+                setFindNote(out.note);
+                setSuggestion(out.brandSuggestion);
               } catch (e: any) {
                 setFindNote(e?.message || "Couldn't search for this item. Please try again.");
               } finally {
@@ -126,6 +133,35 @@ export function ItemBrandField({
             <p className="text-xs mt-1" style={{ color: "var(--mid-grey)" }}>
               {findNote}
             </p>
+          )}
+          {suggestion && (
+            <div className="flex flex-wrap items-center gap-2 mt-1.5">
+              <span className="text-xs" style={{ color: "var(--ink)" }}>
+                Found: {suggestion}. Use it?
+              </span>
+              <button
+                onClick={async () => {
+                  setAccepting(true);
+                  setError("");
+                  try {
+                    await onSave(suggestion);
+                    setSuggestion("");
+                  } catch (e: any) {
+                    setError(e?.message || "Couldn't save the brand. Please try again.");
+                  } finally {
+                    setAccepting(false);
+                  }
+                }}
+                disabled={accepting}
+                className="text-xs px-2.5 py-1 rounded-lg"
+                style={{ background: "var(--emerald)", color: "#F7F4EE", opacity: accepting ? 0.4 : 1 }}
+              >
+                {accepting ? "Saving…" : "Use it"}
+              </button>
+              <button onClick={() => setSuggestion("")} className="text-xs" style={{ color: "var(--mid-grey)" }}>
+                No
+              </button>
+            </div>
           )}
         </div>
       )}

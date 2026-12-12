@@ -8,7 +8,7 @@ import { isBlocked, isBrandSite, isLtkPost, isShoppingSite, listingFromUrl, norm
 import { Budget, MAX_CREDITS_PER_ITEM, MAX_MODEL_CALLS_PER_ITEM, LookupTimeout, stepTimeoutMs } from "../../api/_lib/lookup/budget.ts";
 import { isDuplicate, validBarcode } from "../../api/_lib/lookup/duplicates.ts";
 import { referenceInText, judgeLevel, colourCodesAfterReference, colourScore, isSupplierCode, garmentType, looksPrinted, patternFamily, itemPatternFamily, statedDepartment, differentColour, brandsAgree, brandNamedIn, ltkProductLink } from "../../api/_lib/lookup/extract.ts";
-import { sourceChanges, chooseChanges, pickDistinct, titleKey, reviewStatusFor, readableHit, orderByColour, labelFromItem, type Candidate, type ItemRow, type LabelData } from "../../api/_lib/lookup/pipeline.ts";
+import { sourceChanges, brandSuggestion, chooseChanges, pickDistinct, titleKey, reviewStatusFor, readableHit, orderByColour, labelFromItem, type Candidate, type ItemRow, type LabelData } from "../../api/_lib/lookup/pipeline.ts";
 import { normalizeLabelResult } from "../../api/_lib/label-prompt.ts";
 import { TIME_BUDGET_MS } from "../../api/_lib/lookup/budget.ts";
 import { buildSearch1Query, buildSearch2Query, onlyShortDigitGroups, readPage, searchWeb, type PageRead } from "../../api/_lib/lookup/search.ts";
@@ -1146,4 +1146,24 @@ test("(29) brand 'Unknown' (any case) counts as no brand: not searched, not a du
   assert.equal(sourceChanges(row({ brand: "Reiss", subcategory: "Dress" }), cand({})).brand, undefined);
   // two "Unknown" items with the same reference are not duplicates
   assert.equal(isDuplicate(item("a", { brand: "Unknown" }), item("b", { brand: "unknown" })), false);
+});
+
+test("(33) brand set by the person (brand_source 'user') is never overwritten; a found brand is a suggestion", () => {
+  const strong = cand({ level: "exact" });
+  // user's own brand: no brand change, suggestion offered
+  assert.equal(sourceChanges(row({ brand: "Reiss Outlet", brand_source: "user" }), strong).brand, undefined);
+  assert.equal(brandSuggestion(row({ brand: "Reiss Outlet", brand_source: "user" }), strong), "Reiss");
+  // user-set "Unknown" is also protected
+  for (const b of ["Unknown", "unknown"]) {
+    assert.equal(sourceChanges(row({ brand: b, brand_source: "user" }), strong).brand, undefined, b);
+    assert.equal(brandSuggestion(row({ brand: b, brand_source: "user" }), strong), "Reiss", b);
+  }
+  // same brand (any case): nothing to suggest
+  assert.equal(brandSuggestion(row({ brand: "REISS", brand_source: "user" }), strong), "");
+  // weak match: no suggestion
+  assert.equal(brandSuggestion(row({ brand: "Unknown", brand_source: "user" }), cand({ level: "similar" as any })), "");
+  // not set by the person: missing brand is still filled from the page, no suggestion
+  assert.equal(sourceChanges(row({ brand: "Unknown", brand_source: null, subcategory: "Dress" }), strong).brand, "Reiss");
+  assert.equal(brandSuggestion(row({ brand: "Unknown", brand_source: null }), strong), "");
+  assert.equal(brandSuggestion(row({ brand: "REISS", brand_source: "label" }), strong), "");
 });
