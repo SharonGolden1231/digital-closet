@@ -11,3 +11,6 @@ scripts/label-eval/baseline-opus-run1.json
 
 # lookup misses for the manual Google check (item ids, codes, found URLs)
 docs/claude-code-trial/lookup-misses.csv
+
+# context-handoff session files (local only)
+.handoff/

@@ -26,6 +26,9 @@ export interface ClosetItem {
   fit_waist_cm?: number | null;
   fit_hip_cm?: number | null;
   fit_source?: "label" | "brand_chart" | "user" | null;
+  // Label codes saved with the item; "Find this item" needs one of them.
+  style_code?: string | null;
+  barcode?: string | null;
 }
 
 export interface AdminLog {
@@ -52,12 +55,16 @@ export interface ClassifyResponse {
 }
 
 export interface TagScanResponse {
-  status: "success" | "partial" | "unreadable";
+  status: "success" | "partial" | "unreadable" | "not_a_tag" | "care_only";
   message: string;
+  // false when the label has no style code, barcode or brand (status "care_only").
+  identified?: boolean;
   extracted: {
     brand: string;
     reference: string;
     rn_number: string;
+    // Canadian CA number as printed ("" if none).
+    ca_number?: string;
     barcode: string;
     country: string;
     composition: string;

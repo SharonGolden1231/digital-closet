@@ -32,7 +32,9 @@ import type {
 } from "./types";
 import { supabase, authConfigured, OPENED_FROM_RECOVERY_LINK } from "./lib/supabase";
 import { authFetch } from "./lib/authFetch";
-import { saveItem, loadCloset, newItemId, getPhotoUrl, deleteItem, reclassifyItem, updateItemSize } from "./lib/closetSync";
+import { saveItem, loadCloset, newItemId, getPhotoUrl, deleteItem, reclassifyItem, updateItemSize, updateItemBrand, findThisItem } from "./lib/closetSync";
+import { realBrand } from "./lib/brand";
+import { ItemBrandField } from "./components/closet/ItemBrandField";
 import type { AddMeta, Outfit } from "./lib/closetSync";
 import { BUCKETS, bucketOf, bucketLabel, emojiFor } from "./lib/taxonomy";
 import { ACCOUNT_DELETING_EVENT } from "./lib/authFetch";
@@ -901,7 +903,7 @@ function ChannelA({
                 ["Colors", result.colors ? result.colors.join(", ") : ""],
                 ["Pattern", result.pattern],
                 ["Fit", result.fit || "—"],
-                ["Brand", result.brand || "Unknown"],
+                ["Brand", realBrand(result.brand) || "No brand (add it after saving)"],
                 ["Material", result.material || "—"],
               ].map((pair) => (
                 <div key={pair[0] as string}>
@@ -994,10 +996,15 @@ function ChannelB({
   // The label rarely prints the garment type; anything not read from it is low confidence.
   const lowConfidence = !!cls && !!choice.aiCategory && !choice.overridden && cls.category_source !== "label";
   const sizeInfo = describeSize(result ? result.extracted : null, category, units);
+  // A real label with no style code, barcode or brand (e.g. composition or care only).
+  const careOnly = !!result && result.status === "care_only";
+  // Set when the person chooses "Save without brand" on a care_only result.
+  const [saveNoBrand, setSaveNoBrand] = useState(false);
   // The server says "not_a_tag" first; the label-details check stays as a safety net.
   const notATag =
     !!result &&
     result.status !== "unreadable" &&
+    !careOnly &&
     ((result.status as string) === "not_a_tag" || !hasTagDetails(result));
 
   const handleFile = useCallback(
@@ -1005,6 +1012,7 @@ function ChannelB({
       const objectUrl = URL.createObjectURL(file);
       setPreview(objectUrl);
       choice.reset();
+      setSaveNoBrand(false);
       setPhase("loading");
       setMessage("Reading tag…");
 
@@ -1038,8 +1046,30 @@ function ChannelB({
 
         if (data.status === "unreadable") {
           onLog("tag_scan", "OCR_LOW_CONFIDENCE", data.message);
-        } else if ((data.status as string) === "not_a_tag") {
+        } else if (data.status === "not_a_tag") {
           onLog("tag_scan", "NOT_A_TAG", "AI says the photo is not a clothing tag");
+        } else if (data.status === "care_only") {
+          // Field names only, never their values.
+          const x = data.extracted;
+          const present = x
+            ? ([
+                ["rn", x.rn_number],
+                ["ca", x.ca_number],
+                ["size", x.size_printed || x.size_raw],
+                ["country", x.country],
+                ["composition", x.composition],
+              ] as [string, string | undefined][])
+                .filter((p) => (p[1] || "").trim() !== "")
+                .map((p) => p[0])
+            : [];
+          const cl = data.classification;
+          onLog(
+            "tag_scan",
+            "CARE_ONLY",
+            "No style code, barcode or brand; confidence=" +
+              ((cl && cl.sub_category_confidence) || "none") +
+              "; present=" + (present.join(",") || "none")
+          );
         } else if (!hasTagDetails(data)) {
           onLog("tag_scan", "NOT_A_TAG", "Scan returned no label details (reference, RN, barcode, composition, size, country)");
         }
@@ -1060,7 +1090,7 @@ function ChannelB({
       onLog("tag_scan", "MISSING_CLASSIFICATION", "confirmAdd called with no classification data");
       return;
     }
-    if (notATag || !ready) return;
+    if (notATag || (careOnly && !saveNoBrand) || !ready) return;
     if (choice.changedFromAi) {
       track("category_changed_before_save", {
         channel: "tag",
@@ -1072,8 +1102,11 @@ function ChannelB({
     }
     const c = result.classification;
     onAddItem({
-      name: choice.changedFromAi
-        ? nameFromType(result.extracted && result.extracted.brand, c.colors, subCategory)
+      // Care-only labels: the model's name is often just the composition, so
+      // build it from colour + type. Brand stays empty (stored as "Unknown",
+      // like Camera and Manual items without a brand); no lookup.
+      name: choice.changedFromAi || careOnly
+        ? nameFromType(careOnly ? "" : result.extracted && result.extracted.brand, c.colors, subCategory)
         : c.name || subCategory + " (Tag Scan)",
       category: category,
       sub_category: subCategory,
@@ -1081,7 +1114,7 @@ function ChannelB({
       colors: c.colors,
       pattern: c.pattern,
       fit: c.fit,
-      brand: (result.extracted && result.extracted.brand) || "Unknown",
+      brand: careOnly ? "" : (result.extracted && result.extracted.brand) || "Unknown",
       material: c.material || (result.extracted && result.extracted.composition) || "",
       source_signals: ["tag_scan"],
       badge: "Digitized via Tag",
@@ -1093,6 +1126,7 @@ function ChannelB({
       setPreview(null);
       setResult(null);
       choice.reset();
+      setSaveNoBrand(false);
       setMessage("");
     }, 2000);
   };
@@ -1102,6 +1136,7 @@ function ChannelB({
     setPreview(null);
     setResult(null);
     choice.reset();
+    setSaveNoBrand(false);
     setMessage("");
   };
 
@@ -1222,6 +1257,63 @@ function ChannelB({
                 <RotateCcw size={10} /> Try again
               </button>
             </div>
+          ) : careOnly ? (
+            <div
+              className="rounded-2xl p-4"
+              style={{ background: "#FFFBEB", border: "1px solid #FDE68A" }}
+            >
+              <p className="text-sm font-medium" style={{ color: "var(--ink)" }}>
+                {result.message}
+              </p>
+              <div className="flex flex-wrap items-center gap-4 mt-3">
+                <button
+                  onClick={reset}
+                  className="px-4 py-2 rounded-xl text-xs font-medium"
+                  style={{ background: "var(--emerald)", color: "#F7F4EE" }}
+                >
+                  Scan another label
+                </button>
+                {!saveNoBrand && result.classification && (
+                  <button
+                    onClick={() => setSaveNoBrand(true)}
+                    className="text-xs underline"
+                    style={{ color: "var(--mid-grey)" }}
+                  >
+                    Save without brand
+                  </button>
+                )}
+                {onUseCamera && (
+                  <button
+                    onClick={onUseCamera}
+                    className="text-xs"
+                    style={{ color: "var(--mid-grey)" }}
+                  >
+                    Use Camera instead
+                  </button>
+                )}
+              </div>
+              {saveNoBrand && result.classification && (
+                <div className="space-y-3 mt-4 pt-3" style={{ borderTop: "1px solid rgba(0,0,0,0.06)" }}>
+                  <p className="text-xs" style={{ color: "var(--mid-grey)" }}>
+                    Saved without a brand. The type is a guess from the photo: please confirm it.
+                  </p>
+                  <ConfirmCategory choice={choice} lowConfidence={true} />
+                  <button
+                    onClick={confirmAdd}
+                    disabled={!ready}
+                    className="w-full py-3 rounded-xl text-sm font-medium"
+                    style={{
+                      background: "var(--emerald)",
+                      color: "#F7F4EE",
+                      opacity: ready ? 1 : 0.4,
+                      cursor: ready ? "pointer" : "not-allowed",
+                    }}
+                  >
+                    Add to Closet without brand
+                  </button>
+                </div>
+              )}
+            </div>
           ) : notATag ? (
             <div
               className="rounded-2xl p-4"
@@ -1282,7 +1374,7 @@ function ChannelB({
                       Extracted
                     </p>
                     {[
-                      ["Brand", result.extracted.brand],
+                      ["Brand", realBrand(result.extracted.brand)],
                       ["Reference", result.extracted.reference],
                       ["Composition", result.extracted.composition],
                       ["Country", result.extracted.country],
@@ -1807,6 +1899,8 @@ function ClosetGrid({
   onRemove,
   onReclassify,
   onSaveSize,
+  onSaveBrand,
+  onFindItem,
   shopsFor,
   defaultUnits,
 }: {
@@ -1821,6 +1915,8 @@ function ClosetGrid({
     size: { printed: string | null; system: string | null },
     fit: FitCm
   ) => Promise<ClosetItem>;
+  onSaveBrand: (item: ClosetItem, brand: string) => Promise<ClosetItem>;
+  onFindItem: (item: ClosetItem) => Promise<{ item: ClosetItem; note: string }>;
   shopsFor: string | null;
   defaultUnits?: SizeUnits;
 }) {
@@ -1984,9 +2080,19 @@ function ClosetGrid({
             <h3 className="serif text-xl" style={{ color: "var(--emerald)" }}>
               {selected.name}
             </h3>
-            <p className="text-xs mt-0.5 mb-4" style={{ color: "var(--mid-grey)" }}>
-              {selected.brand}
-            </p>
+            <ItemBrandField
+              item={selected}
+              canEdit={!saveState[selected.id]}
+              onSave={async (brand) => {
+                const updated = await onSaveBrand(selected, brand);
+                setSelected(updated);
+              }}
+              onFind={async () => {
+                const out = await onFindItem(selected);
+                setSelected(out.item);
+                return out.note;
+              }}
+            />
             <div className="space-y-2.5">
               {[
                 ["Category", selected.category],
@@ -2696,6 +2802,36 @@ export default function App() {
     return updated;
   };
 
+  // Saves the person's brand (brand_source 'user' on the server). No lookup.
+  const changeItemBrand = async (item: ClosetItem, brand: string): Promise<ClosetItem> => {
+    const stored = await updateItemBrand(item.id, brand);
+    const updated: ClosetItem = { ...item, brand: stored };
+    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, brand: stored } : i)));
+    return updated;
+  };
+
+  // "Find this item": runs the lookup only on the person's tap. Brand or type
+  // the server filled from a matched page is copied into the closet.
+  const findItem = async (item: ClosetItem): Promise<{ item: ClosetItem; note: string }> => {
+    const out = await findThisItem(item.id);
+    const c = out.changes as { brand?: string; category?: string; subcategory?: string | null };
+    const patch: Partial<ClosetItem> = {};
+    if (typeof c.brand === "string") patch.brand = c.brand;
+    if (typeof c.category === "string") patch.category = c.category;
+    if (c.subcategory !== undefined) patch.sub_category = c.subcategory || "";
+    const updated: ClosetItem = { ...item, ...patch };
+    if (Object.keys(patch).length) {
+      setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, ...patch } : i)));
+    }
+    const note =
+      out.state === "found"
+        ? "Found a matching product."
+        : out.state === "searching"
+        ? "Still searching. Try again in a moment."
+        : "No matching product found.";
+    return { item: updated, note };
+  };
+
   const addItem = (partial: Partial<ClosetItem>, imageUrl?: string, meta?: AddMeta) => {
     // Never invent a category: the add flows must supply one from the taxonomy.
     const category = canonicalCategory(partial.category);
@@ -2712,7 +2848,8 @@ export default function App() {
       colors: partial.colors || ["Black"],
       pattern: partial.pattern || "Solid",
       fit: partial.fit !== undefined ? partial.fit : null,
-      brand: partial.brand || "Unknown",
+      // One spelling for "no brand" (any case of "unknown", or empty).
+      brand: realBrand(partial.brand) || "Unknown",
       material: partial.material || "",
       source_signals: partial.source_signals || ["manual"],
       badge: partial.badge || "Manually Cataloged",
@@ -2937,6 +3074,8 @@ export default function App() {
               onRemove={removeItem}
               onReclassify={changeItemType}
               onSaveSize={changeItemSize}
+              onSaveBrand={changeItemBrand}
+              onFindItem={findItem}
               shopsFor={prof?.profile?.shops_for ?? null}
               defaultUnits={prof?.measurements?.units}
             />

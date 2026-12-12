@@ -9,7 +9,7 @@
 // (cap_hit "time"); only with no candidate yet does it answer 202 and leave
 // the item 'searching' (nothing but the cost log written).
 
-import { CATEGORY_EMOJI } from "../closet.js";
+import { CATEGORY_EMOJI, realBrand } from "../closet.js";
 import {
   SOURCE_RANK,
   hostOf,
@@ -166,7 +166,8 @@ export function labelFromItem(item: ItemRow): LabelData {
     .map(str)
     .filter(Boolean);
   return {
-    brand: str(item.brand),
+    // "Unknown" is the app's placeholder for no brand: never search on it.
+    brand: realBrand(item.brand),
     style_code: str(item.style_code),
     color_code: str(item.color_code),
     barcode: validBarcode(item.barcode),
@@ -202,7 +203,7 @@ export interface ItemChanges {
 export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChanges {
   const out: ItemChanges = {};
   if (!cand || !STRONG.includes(cand.level)) return out;
-  if (!str(item.brand) && cand.brand) {
+  if (!realBrand(item.brand) && cand.brand) {
     out.brand = cand.brand.slice(0, 80);
     out.brand_source = "product_page";
   }

@@ -1,6 +1,7 @@
 import { verifyUser } from "./_lib/gate.js";
 import {
   userClient,
+  realBrand,
   BUCKET,
   CATEGORY_EMOJI,
   COLOR_HEX,
@@ -15,7 +16,9 @@ const FALLBACK_EMOJI = "👚";
 
 const LIST_COLUMNS =
   "id, name, category, subcategory, subcategory_confidence, brand, material, pattern, fit, color_names, ingestion_channel, display_image_source, emoji, is_complete, user_confirmed, created_at, " +
-  "size, size_system, size_equivalents, size_evidence, size_source, body_code_raw, fit_height_cm, fit_chest_cm, fit_waist_cm, fit_hip_cm, fit_source";
+  "size, size_system, size_equivalents, size_evidence, size_source, body_code_raw, fit_height_cm, fit_chest_cm, fit_waist_cm, fit_hip_cm, fit_source, " +
+  // Label codes: the app offers "Find this item" only when one is present.
+  "style_code, barcode";
 
 // Same lists and ranges as the database checks (20261125120000_item_sizes.sql).
 const SIZE_SYSTEMS = ["letter", "EU", "US", "UK", "IT", "FR", "MX", "JP", "waist_length", "kids", "shoe", "other"];
@@ -360,8 +363,8 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true, id: parsed.row.id });
     }
 
-    // ------------------------------- change an item's type and/or size
-    // Only category/type and the person's size corrections change. What the
+    // ------------------------- change an item's type, size and/or brand
+    // Only category/type, brand and the person's size corrections change. What the
     // AI and the label said (raw_model_output, size_evidence,
     // size_equivalents, body_code_raw) is never touched, so wrong reads stay
     // measurable.
@@ -377,8 +380,22 @@ export default async function handler(req: any, res: any) {
       const changesType = body.category !== undefined || body.sub_category !== undefined;
       const changesSize = body.size !== undefined;
       const changesFit = body.fit !== undefined;
-      if (!changesType && !changesSize && !changesFit) {
+      const changesBrand = body.brand !== undefined;
+      if (!changesType && !changesSize && !changesFit && !changesBrand) {
         return res.status(400).json({ error: "Nothing to change." });
+      }
+
+      // Brand edited by the person: always brand_source 'user'. Empty (or
+      // "Unknown") is stored as "Unknown", the same as a save without a brand.
+      // No lookup is started here.
+      let brandValue: string | null = null;
+      if (changesBrand) {
+        if (body.brand !== null && typeof body.brand !== "string") {
+          return res.status(400).json({ error: "Invalid brand." });
+        }
+        const b = realBrand(body.brand);
+        if (b.length > 80) return res.status(400).json({ error: "Brand is too long." });
+        brandValue = b || "Unknown";
       }
 
       const category = typeof body.category === "string" ? body.category : "";
@@ -430,6 +447,10 @@ export default async function handler(req: any, res: any) {
       if (!current) return res.status(404).json({ error: "Item not found." });
 
       const changes: Record<string, unknown> = { ...sizeChanges, user_confirmed: true };
+      if (changesBrand) {
+        changes.brand = brandValue;
+        changes.brand_source = "user";
+      }
       if (changesType) {
         changes.category = category;
         changes.subcategory = subRaw;

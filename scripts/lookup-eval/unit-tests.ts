@@ -1134,3 +1134,16 @@ test("(28) jean / denim / cut-off shorts are all shorts; jeans stay jeans; 'shor
   assert.equal(flag("Denim Shorts", "Parker Vintage Cut Off High Rise Denim Shorts"), true);
   assert.equal(sameGarmentType("Jean Shorts", "Bottom", "Denim Shorts", "Bottom"), true);
 });
+
+test("(29) brand 'Unknown' (any case) counts as no brand: not searched, not a duplicate key, a page may fill it", () => {
+  for (const b of ["Unknown", "UNKNOWN", " unknown "]) {
+    assert.equal(labelFromItem(row({ brand: b })).brand, "", b);
+    // product page fills a missing brand: "Unknown" is missing
+    assert.equal(sourceChanges(row({ brand: b, subcategory: "Dress" }), cand({})).brand, "Reiss", b);
+  }
+  // a real brand is kept and never replaced by the page
+  assert.equal(labelFromItem(row({ brand: "Reiss" })).brand, "Reiss");
+  assert.equal(sourceChanges(row({ brand: "Reiss", subcategory: "Dress" }), cand({})).brand, undefined);
+  // two "Unknown" items with the same reference are not duplicates
+  assert.equal(isDuplicate(item("a", { brand: "Unknown" }), item("b", { brand: "unknown" })), false);
+});

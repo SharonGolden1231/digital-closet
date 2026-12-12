@@ -7,6 +7,7 @@
 //          a duplicate.
 // Runs with the user's own token, so RLS limits it to the caller's closet.
 
+import { realBrand } from "../closet.js";
 import { gtinCheckDigitValid } from "../label-checks.js";
 
 export interface DupFields {
@@ -37,9 +38,10 @@ export function sameBarcode(a: DupFields, b: DupFields): boolean {
 }
 
 export function sameReference(a: DupFields, b: DupFields): boolean {
-  if (!t(a.brand) || !t(a.style_code)) return false;
+  // "Unknown" is the no-brand placeholder: two such items never share a brand.
+  if (!realBrand(a.brand) || !t(a.style_code)) return false;
   return (
-    t(a.brand).toLowerCase() === t(b.brand).toLowerCase() &&
+    realBrand(a.brand).toLowerCase() === realBrand(b.brand).toLowerCase() &&
     same(a.style_code, b.style_code) &&
     same(a.color_code, b.color_code) &&
     same(a.size, b.size)
@@ -67,10 +69,10 @@ export async function findDuplicates(db: any, item: DupFields): Promise<DupMatch
     if (error) throw new Error("duplicate check (barcode) failed: " + error.message);
     for (const r of data ?? []) found.set(r.id, r);
   }
-  if (t(item.brand) && t(item.style_code)) {
+  if (realBrand(item.brand) && t(item.style_code)) {
     // ilike on the brand without wildcards = case-insensitive equality; the
     // exact rule is applied again in code below.
-    const brandPattern = t(item.brand).replace(/[\\%_]/g, (c) => "\\" + c);
+    const brandPattern = realBrand(item.brand).replace(/[\\%_]/g, (c) => "\\" + c);
     const { data, error } = await db
       .from("closet_items")
       .select(COLS)

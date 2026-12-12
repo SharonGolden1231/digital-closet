@@ -4,6 +4,7 @@ import {
   CLASSIFICATION_RULES,
   JSON_ONLY,
   SIZE_RULE,
+  STATUS_MESSAGES,
   STEP0_NOT_A_TAG,
   STRUCTURE_RULES,
   parseModelJson,
@@ -26,6 +27,7 @@ Read every piece of text visible on the tag. Extract:
 - Brand name (only if printed on the tag)
 - Reference/Style number (e.g. "Ref. 1234/567/800" or "Style: ABC-123")
 - RN number (e.g. "RN 12345") or RUC number, exactly as printed
+- CA number (Canadian dealer number, e.g. "CA 12345"), exactly as printed
 - Barcode number, exactly as printed
 - Country of manufacture
 - Fabric composition (e.g. "100% Cotton", "80% Polyester 20% Elastane")
@@ -50,6 +52,7 @@ Return ONLY valid JSON, no markdown:
     "brand": "",
     "reference": "",
     "rn_number": "",
+    "ca_number": "",
     "barcode": "",
     "country": "",
     "composition": "",
@@ -151,11 +154,35 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // Guard against the model omitting classification on partial/success
-    // status — otherwise the client silently renders "decoded" with every
-    // field blank instead of anything actionable.
+    // A real label with no style code, no barcode and no brand (e.g. only
+    // composition, care symbols, size or country) cannot identify the item.
+    // Same rule as label-read v2 (setStatus in label-prompt.ts). The status
+    // becomes "care_only" with identified:false; the garment classification
+    // (always a guess here) and any RN/CA number read are still returned so
+    // the app can offer "Save without brand". No lookup is started.
+    if (parsed.status === "success" || parsed.status === "partial") {
+      const x = parsed.extracted && typeof parsed.extracted === "object" ? parsed.extracted : {};
+      const filled = (v: unknown) => {
+        const s = typeof v === "string" ? v.trim().toLowerCase() : typeof v === "number" ? String(v) : "";
+        return s !== "" && s !== "n/a" && s !== "unknown" && s !== "null" && s !== "none";
+      };
+      const barcodeDigits = typeof x.barcode === "string" || typeof x.barcode === "number"
+        ? String(x.barcode).replace(/\D/g, "")
+        : "";
+      const hasBarcode = barcodeDigits.length >= 8 && barcodeDigits.length <= 14;
+      const identified = filled(x.reference) || hasBarcode || filled(x.brand);
+      parsed.identified = identified;
+      if (!identified) {
+        parsed.status = "care_only";
+        parsed.message = STATUS_MESSAGES.care_only;
+      }
+    }
+
+    // Guard against the model omitting classification on partial/success/
+    // care_only status — otherwise the client silently renders "decoded" with
+    // every field blank instead of anything actionable.
     if (
-      (parsed.status === "success" || parsed.status === "partial") &&
+      (parsed.status === "success" || parsed.status === "partial" || parsed.status === "care_only") &&
       !parsed.classification
     ) {
       parsed.classification = {
@@ -169,8 +196,10 @@ export default async function handler(req: any, res: any) {
         fit: "",
         material: "",
       };
-      parsed.status = "partial";
-      parsed.message = "Tag partially read — please review and complete the details.";
+      if (parsed.status !== "care_only") {
+        parsed.status = "partial";
+        parsed.message = "Tag partially read — please review and complete the details.";
+      }
     }
 
     // Anything not explicitly read from the label counts as a guess, so the

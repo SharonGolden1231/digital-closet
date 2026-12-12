@@ -113,6 +113,29 @@ function callLookup(token, itemId) {
   return JSON.parse(line).status;
 }
 
+// Calls the PATCH of api/items.ts in-process (scripts/call-items-patch.ts via
+// tsx) as the given user, with the given JSON body. Returns the HTTP status.
+function callItemsPatch(token, body) {
+  const out = execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['--yes', 'tsx', 'scripts/call-items-patch.ts'], {
+    env: {
+      ...process.env,
+      SUPABASE_URL: url.value,
+      SUPABASE_SERVICE_ROLE_KEY: service.value,
+      SUPABASE_PUBLISHABLE_KEY: anon.value,
+      VITE_SUPABASE_PUBLISHABLE_KEY: anon.value,
+      REQUIRE_AI_CONSENT: '0',
+      FIRECRAWL_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      ITEMS_TEST_TOKEN: token,
+      ITEMS_TEST_BODY: JSON.stringify(body),
+    },
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
+  const line = out.trim().split(/\r?\n/).pop();
+  return JSON.parse(line).status;
+}
+
 async function seed(table, row) {
   const r = await admin.from(table).insert(row).select().single();
   if (r.error) throw new Error(`seed ${table} failed: ${r.error.message}`);
@@ -298,6 +321,27 @@ try {
     check(`${col} outside label/product_page/user/guess is refused`, !!bad.error && badNow.data?.[col] === 'user',
       bad.error ? `${col}=${badNow.data?.[col]}` : 'update was accepted');
   }
+
+  console.log('\n--- 8. Brand edit (owner edits brand, B cannot) ---');
+  const brandOf = async () => (await admin.from('closet_items').select('brand, brand_source').eq('id', item.id).single()).data;
+  const before = await brandOf();
+  await B.client.from('closet_items').update({ brand: 'B forged' }).eq('id', item.id);
+  check("B cannot change brand on A's item (direct)", (await brandOf())?.brand === before?.brand, `brand=${(await brandOf())?.brand}`);
+  const bPatch = callItemsPatch(B.token, { id: item.id, brand: 'B forged' });
+  const afterB = await brandOf();
+  check("B cannot change brand on A's item (PATCH /api/items → 404)", bPatch === 404 && afterB?.brand === before?.brand,
+    `status=${bPatch} brand=${afterB?.brand}`);
+  const aPatch = callItemsPatch(A.token, { id: item.id, brand: 'RLS Brand' });
+  const afterA = await brandOf();
+  check("A can edit own item's brand; brand_source = 'user'", aPatch === 200 && afterA?.brand === 'RLS Brand' && afterA?.brand_source === 'user',
+    `status=${aPatch} brand=${afterA?.brand} source=${afterA?.brand_source}`);
+  const aEmpty = callItemsPatch(A.token, { id: item.id, brand: '  ' });
+  const afterEmpty = await brandOf();
+  check("Empty brand is stored as 'Unknown' (brand_source 'user')", aEmpty === 200 && afterEmpty?.brand === 'Unknown' && afterEmpty?.brand_source === 'user',
+    `status=${aEmpty} brand=${afterEmpty?.brand} source=${afterEmpty?.brand_source}`);
+  const aUnknown = callItemsPatch(A.token, { id: item.id, brand: 'UNKNOWN' });
+  check("'UNKNOWN' (any case) is stored as 'Unknown'", aUnknown === 200 && (await brandOf())?.brand === 'Unknown',
+    `status=${aUnknown} brand=${(await brandOf())?.brand}`);
 } catch (e) {
   fail++;
   console.log('\nFAIL  Test could not complete: ' + e.message);

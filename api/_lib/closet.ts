@@ -47,6 +47,13 @@ const MAX_ITEMS_PER_OUTFIT = 8;
 // A Supabase client that acts AS THE SIGNED-IN USER. Row-level security
 // applies to everything it does, so a bug in a route cannot reach another
 // user's data. Uses the public (publishable) key plus the user's own token.
+// Items saved without a brand store the text "Unknown". Treat it (any case)
+// as no brand wherever a brand is read: never search, match or style on it.
+export function realBrand(value: unknown): string {
+  const b = typeof value === "string" ? value.trim() : "";
+  return b.toLowerCase() === "unknown" ? "" : b;
+}
+
 export function userClient(token: string) {
   const url = process.env.SUPABASE_URL;
   const key =
@@ -90,7 +97,9 @@ export async function loadClosetForChat(
   let out = "";
   for (const r of data as any[]) {
     const colors = Array.isArray(r.color_names) ? r.color_names.join("/") : "";
-    const line = `#${ids.length + 1} ${r.name} (${r.category}, ${colors}, ${r.brand ?? "Unknown"})`;
+    // No brand: leave it out rather than tell the stylist "Unknown".
+    const details = [r.category, colors, realBrand(r.brand)].filter(Boolean).join(", ");
+    const line = `#${ids.length + 1} ${r.name} (${details})`;
     if (out.length + line.length + 1 > MAX_CONTEXT_CHARS) break;
     out += (out ? "\n" : "") + line;
     ids.push(r.id);

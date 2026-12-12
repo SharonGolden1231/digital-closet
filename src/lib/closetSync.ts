@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { authFetch } from "./authFetch";
 import type { ClosetItem } from "../types";
+import { realBrand } from "./brand";
 
 // Extra information a channel passes along when it adds an item.
 export type AddMeta = {
@@ -209,7 +210,7 @@ export async function saveItem(item: ClosetItem, meta: AddMeta): Promise<void> {
 function badgeOf(channel: string, brand: string | null): string {
   if (channel === "camera") return "Camera Upload";
   if (channel === "tag") return "Digitized via Tag";
-  if (channel === "brand_import") return `Imported from ${brand ?? "brand"}`;
+  if (channel === "brand_import") return `Imported from ${realBrand(brand) || "brand"}`;
   return "Manually Cataloged";
 }
 
@@ -244,6 +245,8 @@ export async function loadCloset(): Promise<{ items: ClosetItem[] }> {
       badge: badgeOf(r.ingestion_channel, r.brand),
       imageUrl: r.thumbUrl ?? undefined,
       addedAt: r.created_at,
+      style_code: r.style_code ?? null,
+      barcode: r.barcode ?? null,
       ...sizeFieldsOf(r),
     } as ClosetItem;
   });
@@ -312,6 +315,60 @@ export async function updateItemSize(
   }
   const body = await res.json();
   return sizeFieldsOf(body?.item ?? {});
+}
+
+// Saves the person's brand for a saved item (server sets brand_source 'user';
+// empty is stored as "Unknown"). Never starts a lookup. Returns the stored brand.
+export async function updateItemBrand(id: string, brand: string): Promise<string> {
+  const res = await authFetch("/api/items", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, brand }),
+  });
+  if (!res.ok) {
+    let message = "Couldn't save the brand. Please try again.";
+    if (res.status === 404) message = "This item no longer exists. Please refresh the page.";
+    else {
+      try {
+        const body = await res.json();
+        if (body?.error) message = body.error;
+      } catch {
+        /* keep the generic message */
+      }
+    }
+    throw new Error(message);
+  }
+  const body = await res.json();
+  return typeof body?.item?.brand === "string" ? body.item.brand : brand || "Unknown";
+}
+
+// Runs the reference lookup for one saved item, only when the person taps
+// "Find this item". Returns a short status for the item panel.
+export async function findThisItem(
+  id: string
+): Promise<{ state: "found" | "none" | "searching"; changes: Record<string, unknown> }> {
+  const res = await authFetch("/api/lookup-item", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ item_id: id }),
+  });
+  if (res.status === 202) return { state: "searching", changes: {} };
+  if (!res.ok) {
+    let message = "Couldn't search for this item. Please try again.";
+    try {
+      const body = await res.json();
+      if (body?.error) message = body.error;
+    } catch {
+      /* keep the generic message */
+    }
+    throw new Error(message);
+  }
+  const body = await res.json();
+  const found = Array.isArray(body?.candidates) && body.candidates.length > 0;
+  return {
+    state: found ? "found" : "none",
+    changes: body?.changes && typeof body.changes === "object" ? body.changes : {},
+  };
 }
 
 // Soft-removes an item (kept for a purge job, hidden from the closet).

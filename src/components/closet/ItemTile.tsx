@@ -1,6 +1,7 @@
 import type { ClosetItem } from "../../types";
 import { emojiFor } from "../../lib/taxonomy";
 import { COLOR_HEX, getBadgeStyle } from "../../lib/itemStyle";
+import { hasBrand } from "../../lib/brand";
 
 // One closet item card: photo (or emoji on a color wash), name, brand,
 // color dots and source badge. Moved unchanged from ClosetGrid in App.tsx.
@@ -27,8 +28,9 @@ export function ItemTile({ item, onSelect }: { item: ClosetItem; onSelect: (item
         <p className="text-xs font-medium truncate" style={{ color: "var(--ink)" }}>
           {item.name}
         </p>
-        <p className="text-xs mt-0.5" style={{ color: "var(--mid-grey)" }}>
-          {item.brand}
+        {/* No brand ("Unknown"): a hint to add one; tapping the card opens the item. */}
+        <p className="text-xs mt-0.5" style={{ color: "var(--mid-grey)", fontStyle: hasBrand(item.brand) ? undefined : "italic" }}>
+          {hasBrand(item.brand) ? item.brand : "Add brand"}
         </p>
         <div className="flex flex-wrap gap-1 mt-1.5">
           {item.colors.map((c) => (
