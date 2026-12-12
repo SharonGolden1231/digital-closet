@@ -29,6 +29,9 @@ export interface ClosetItem {
   // Label codes saved with the item; "Find this item" needs one of them.
   style_code?: string | null;
   barcode?: string | null;
+  // Where the category came from, sent when the item is first saved
+  // ("user" = picked or confirmed by the person). Not read back yet.
+  category_source?: "label" | "user" | "guess" | null;
 }
 
 export interface AdminLog {

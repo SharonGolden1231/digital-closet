@@ -115,7 +115,7 @@ function callLookup(token, itemId) {
 
 // Calls the PATCH of api/items.ts in-process (scripts/call-items-patch.ts via
 // tsx) as the given user, with the given JSON body. Returns the HTTP status.
-function callItemsPatch(token, body) {
+function callItemsPatch(token, body, method = 'PATCH') {
   const out = execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['--yes', 'tsx', 'scripts/call-items-patch.ts'], {
     env: {
       ...process.env,
@@ -128,6 +128,7 @@ function callItemsPatch(token, body) {
       ANTHROPIC_API_KEY: '',
       ITEMS_TEST_TOKEN: token,
       ITEMS_TEST_BODY: JSON.stringify(body),
+      ITEMS_TEST_METHOD: method,
     },
     encoding: 'utf8',
     shell: process.platform === 'win32',
@@ -356,6 +357,55 @@ try {
   check("A can accept a brand suggestion on own item (positive control)",
     aAccept === 200 && afterAAccept?.brand === 'Suggested Co' && afterAAccept?.brand_source === 'user',
     `status=${aAccept} brand=${afterAAccept?.brand} source=${afterAAccept?.brand_source}`);
+
+  // New item (POST /api/items): category_source is stored only as allowed.
+  console.log('\n--- 9. Category source on a new item (POST /api/items) ---');
+  const postItem = (extra) => {
+    const id = randomUUID();
+    createdItems.push(id);
+    const status = callItemsPatch(A.token, { id, name: 'RLS care-only item', category: 'Top', sub_category: 'Sweater', channel: 'tag', colors: ['Brown'], ...extra }, 'POST');
+    return { id, status };
+  };
+  const srcOf = async (id) => (await admin.from('closet_items').select('category_source, user_id').eq('id', id).maybeSingle()).data;
+  const pUser = postItem({ category_source: 'user' });
+  const rUser = await srcOf(pUser.id);
+  check("A's new item saved with category_source 'user' (confirmed in Save without brand)",
+    pUser.status === 200 && rUser?.category_source === 'user' && rUser?.user_id === A.id, `status=${pUser.status} source=${rUser?.category_source}`);
+  const pPage = postItem({ category_source: 'product_page' });
+  const rPage = await srcOf(pPage.id);
+  check("Client cannot set category_source 'product_page' (stored as null)",
+    pPage.status === 200 && rPage && rPage.category_source === null, `status=${pPage.status} source=${rPage?.category_source}`);
+  const pLabel = postItem({ category_source: 'label', channel: 'manual' });
+  const rLabel = await srcOf(pLabel.id);
+  check("'label' is not accepted from a manual item (stored as null)",
+    pLabel.status === 200 && rLabel && rLabel.category_source === null, `status=${pLabel.status} source=${rLabel?.category_source}`);
+  // What the app now sends for a Camera item saved without a type change.
+  const pCam = postItem({ channel: 'camera', category_source: 'guess', name: 'RLS camera item' });
+  const rCam = await srcOf(pCam.id);
+  check("New Camera item saved with category_source 'guess' (lookup's guessed-type rule applies)",
+    pCam.status === 200 && rCam?.category_source === 'guess', `status=${pCam.status} source=${rCam?.category_source}`);
+
+  // Garment fit (fit column) and body measurements (fit object) in one POST:
+  // both are kept (garment fit is sent as garment_fit).
+  const pFit = postItem({ garment_fit: 'Slim', fit: { height_cm: 170, chest_cm: null, waist_cm: null, hip_cm: null, source: 'label' } });
+  const rFit = (await admin.from('closet_items').select('fit, fit_height_cm').eq('id', pFit.id).maybeSingle()).data;
+  check("POST keeps garment fit and body measurements together",
+    pFit.status === 200 && rFit?.fit === 'Slim' && Number(rFit?.fit_height_cm) === 170, `status=${pFit.status} fit=${rFit?.fit} height=${rFit?.fit_height_cm}`);
+
+  // Garment fit edited on the item card (PATCH garment_fit).
+  console.log('\n--- 10. Garment fit edit (owner edits fit, B cannot) ---');
+  const fitOf = async () => (await admin.from('closet_items').select('fit, fit_source').eq('id', pFit.id).single()).data;
+  const fitBefore = await fitOf();
+  const bFit = callItemsPatch(B.token, { id: pFit.id, garment_fit: 'Oversized' });
+  check("B cannot change fit on A's item (404, unchanged)", bFit === 404 && (await fitOf())?.fit === fitBefore?.fit,
+    `status=${bFit} fit=${(await fitOf())?.fit}`);
+  const aFit = callItemsPatch(A.token, { id: pFit.id, garment_fit: 'Relaxed' });
+  const fitAfter = await fitOf();
+  check("A can edit own item's garment fit (fit_source untouched: it is for body measurements)",
+    aFit === 200 && fitAfter?.fit === 'Relaxed' && fitAfter?.fit_source === fitBefore?.fit_source,
+    `status=${aFit} fit=${fitAfter?.fit} fit_source=${fitAfter?.fit_source}`);
+  const aClear = callItemsPatch(A.token, { id: pFit.id, garment_fit: '' });
+  check("Empty garment fit clears it", aClear === 200 && (await fitOf())?.fit === null, `status=${aClear} fit=${(await fitOf())?.fit}`);
 } catch (e) {
   fail++;
   console.log('\nFAIL  Test could not complete: ' + e.message);

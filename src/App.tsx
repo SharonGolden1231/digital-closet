@@ -32,7 +32,7 @@ import type {
 } from "./types";
 import { supabase, authConfigured, OPENED_FROM_RECOVERY_LINK } from "./lib/supabase";
 import { authFetch } from "./lib/authFetch";
-import { saveItem, loadCloset, newItemId, getPhotoUrl, deleteItem, reclassifyItem, updateItemSize, updateItemBrand, findThisItem } from "./lib/closetSync";
+import { saveItem, loadCloset, newItemId, getPhotoUrl, deleteItem, reclassifyItem, updateItemSize, updateItemBrand, updateItemFit, findThisItem } from "./lib/closetSync";
 import { realBrand } from "./lib/brand";
 import { ItemBrandField } from "./components/closet/ItemBrandField";
 import type { AddMeta, Outfit } from "./lib/closetSync";
@@ -60,9 +60,10 @@ import { ClosetViewToggle } from "./components/closet/ClosetViewToggle";
 import type { ClosetView } from "./components/closet/ClosetViewToggle";
 import { ChangeTypeSheet } from "./components/closet/ChangeTypeSheet";
 import { bucketFor } from "./lib/closetBuckets";
-import { describeSize, sizeFieldsFromTag } from "./lib/sizeLabel";
+import { describeSize, sizeFieldsFromTag, SIZE_SYSTEMS } from "./lib/sizeLabel";
 import type { FitCm } from "./lib/sizeLabel";
-import { ItemSizeSection } from "./components/closet/ItemSizeSection";
+import { ItemSizeSection, SizeInputs } from "./components/closet/ItemSizeSection";
+import { categorySourceFor } from "./lib/categorySource";
 import type { SizeUnits } from "./lib/sizeLabel";
 
 const SIZE_UNITS_KEY = "dc.sizeUnits";
@@ -378,6 +379,85 @@ const PATTERNS = [
 ];
 
 const FITS = ["Slim", "Regular", "Relaxed", "Oversized", "Cropped", "Tailored"];
+
+// The garment fit control (Manual add and Tag Scan "Save without brand").
+function FitSelect({
+  value,
+  onChange,
+  compact = false,
+  disabled = false,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  compact?: boolean;
+  disabled?: boolean;
+}) {
+  // A saved fit outside the list (an older AI word) stays selectable.
+  const extra = value && !FITS.includes(value) ? value : "";
+  return (
+    <select
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+      className={compact ? "mt-1 w-full rounded-lg px-2 py-1.5 text-sm" : "w-full px-3 py-2 rounded-xl text-sm focus:outline-none"}
+      style={{ background: "white", border: "1px solid var(--warm-grey)", color: "var(--ink)", opacity: disabled ? 0.6 : 1 }}
+    >
+      <option value="">—</option>
+      {extra && <option value={extra}>{extra}</option>}
+      {FITS.map((f) => (
+        <option key={f}>{f}</option>
+      ))}
+    </select>
+  );
+}
+
+// Item card: garment fit, editable once the item is saved. Saved on change.
+function ItemFitField({ item, canEdit, onSave }: { item: ClosetItem; canEdit: boolean; onSave: (fit: string) => Promise<void> }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => setError(""), [item.id]);
+  const change = async (v: string) => {
+    if (v === (item.fit || "")) return;
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(v);
+    } catch (e: any) {
+      setError(e?.message || "Couldn't save the fit. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="pb-2" style={{ borderBottom: "1px solid var(--warm-grey)" }}>
+      <div className="flex justify-between items-center gap-3">
+        <span className="text-xs uppercase tracking-wider font-medium" style={{ color: "var(--mid-grey)" }}>
+          Fit
+        </span>
+        {canEdit ? (
+          <div className="w-36">
+            <FitSelect value={item.fit || ""} onChange={change} compact disabled={saving} />
+          </div>
+        ) : (
+          <span className="text-xs" style={{ color: "var(--ink)" }}>
+            {item.fit || "—"}
+          </span>
+        )}
+      </div>
+      {error && (
+        <p className="text-xs mt-1" style={{ color: "#B91C1C" }}>
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// A fit word from the AI, if it is one of the fit options ("" otherwise).
+function fitOption(v: string | null | undefined): string {
+  const t = (v || "").trim().toLowerCase();
+  return FITS.find((f) => f.toLowerCase() === t) || "";
+}
 
 const BRANDS = [
   { name: "Zara", abbr: "ZR", bg: "#1a1a1a", url: "https://www.zara.com" },
@@ -742,6 +822,7 @@ function ChannelA({
         fit: result.fit,
         brand: result.brand || "Unknown",
         material: result.material || "",
+        category_source: categorySourceFor("camera", { userChanged: choice.changedFromAi || (choice.overridden && !choice.aiCategory) }),
         source_signals: ["image"],
         badge: "Camera Upload",
       },
@@ -1000,6 +1081,17 @@ function ChannelB({
   const careOnly = !!result && result.status === "care_only";
   // Set when the person chooses "Save without brand" on a care_only result.
   const [saveNoBrand, setSaveNoBrand] = useState(false);
+  // Optional size and fit in that step, prefilled from the tag read.
+  const [nbSize, setNbSize] = useState("");
+  const [nbSystem, setNbSystem] = useState("letter");
+  const [nbFit, setNbFit] = useState("");
+  const startSaveNoBrand = () => {
+    const tag = sizeFieldsFromTag(result ? result.extracted : null, category) as { size?: string | null; size_system?: string | null };
+    setNbSize(tag.size || "");
+    setNbSystem(tag.size_system && SIZE_SYSTEMS.includes(tag.size_system) ? tag.size_system : "letter");
+    setNbFit(fitOption(result && result.classification ? result.classification.fit : ""));
+    setSaveNoBrand(true);
+  };
   // The server says "not_a_tag" first; the label-details check stays as a safety net.
   const notATag =
     !!result &&
@@ -1101,6 +1193,29 @@ function ChannelB({
       });
     }
     const c = result.classification;
+    const tagSize = sizeFieldsFromTag(result.extracted, category);
+    // "Save without brand": size and fit as shown in the step. The tag's size
+    // left as read keeps size_source "label" (like the other tag paths); a
+    // size typed or changed by the person is "user"; an emptied size is none.
+    let noBrandFields: Partial<ClosetItem> = {};
+    if (careOnly) {
+      const typed = nbSize.trim();
+      const asRead = typed === (tagSize.size || "") && (!typed || nbSystem === (tagSize.size_system || "letter"));
+      noBrandFields = {
+        fit: nbFit || null,
+        // Picked or confirmed by the person in this step.
+        category_source: "user",
+        ...(asRead
+          ? {}
+          : {
+              size: typed || null,
+              size_system: typed ? nbSystem : null,
+              size_equivalents: null,
+              size_evidence: null,
+              size_source: typed ? ("user" as const) : null,
+            }),
+      };
+    }
     onAddItem({
       // Care-only labels: the model's name is often just the composition, so
       // build it from colour + type. Brand stays empty (stored as "Unknown",
@@ -1118,7 +1233,12 @@ function ChannelB({
       material: c.material || (result.extracted && result.extracted.composition) || "",
       source_signals: ["tag_scan"],
       badge: "Digitized via Tag",
-      ...sizeFieldsFromTag(result.extracted, category),
+      category_source: categorySourceFor("tag", {
+        aiSource: c.category_source,
+        userChanged: choice.changedFromAi || (choice.overridden && !choice.aiCategory),
+      }),
+      ...tagSize,
+      ...noBrandFields,
     }, undefined, { raw: result });
     setPhase("done");
     setTimeout(() => {
@@ -1275,7 +1395,7 @@ function ChannelB({
                 </button>
                 {!saveNoBrand && result.classification && (
                   <button
-                    onClick={() => setSaveNoBrand(true)}
+                    onClick={startSaveNoBrand}
                     className="text-xs underline"
                     style={{ color: "var(--mid-grey)" }}
                   >
@@ -1298,6 +1418,16 @@ function ChannelB({
                     Saved without a brand. The type is a guess from the photo: please confirm it.
                   </p>
                   <ConfirmCategory choice={choice} lowConfidence={true} />
+                  <div className="space-y-2">
+                    <p className="text-xs uppercase tracking-wider font-medium" style={{ color: "var(--mid-grey)" }}>
+                      Size and fit (optional)
+                    </p>
+                    <SizeInputs printed={nbSize} system={nbSystem} onPrinted={setNbSize} onSystem={setNbSystem} />
+                    <label className="block text-xs" style={{ color: "var(--mid-grey)" }}>
+                      Fit
+                      <FitSelect value={nbFit} onChange={setNbFit} compact />
+                    </label>
+                  </div>
                   <button
                     onClick={confirmAdd}
                     disabled={!ready}
@@ -1700,6 +1830,7 @@ function ChannelD({
       fit: form.fit || null,
       brand: form.brand || "Unknown",
       material: form.material || "",
+      category_source: categorySourceFor("manual"),
       source_signals: ["manual"],
       badge: "Manually Cataloged",
     });
@@ -1854,17 +1985,7 @@ function ChannelD({
             <label className="text-xs uppercase tracking-widest font-medium block mb-1" style={{ color: "var(--mid-grey)" }}>
               Fit
             </label>
-            <select
-              value={form.fit}
-              onChange={(e) => set("fit", e.target.value)}
-              className="w-full px-3 py-2 rounded-xl text-sm focus:outline-none"
-              style={{ background: "white", border: "1px solid var(--warm-grey)", color: "var(--ink)" }}
-            >
-              <option value="">—</option>
-              {FITS.map((f) => (
-                <option key={f}>{f}</option>
-              ))}
-            </select>
+            <FitSelect value={form.fit} onChange={(v) => set("fit", v)} />
           </div>
         </div>
 
@@ -1900,6 +2021,7 @@ function ClosetGrid({
   onReclassify,
   onSaveSize,
   onSaveBrand,
+  onSaveFit,
   onFindItem,
   shopsFor,
   defaultUnits,
@@ -1916,6 +2038,7 @@ function ClosetGrid({
     fit: FitCm
   ) => Promise<ClosetItem>;
   onSaveBrand: (item: ClosetItem, brand: string) => Promise<ClosetItem>;
+  onSaveFit: (item: ClosetItem, fit: string) => Promise<ClosetItem>;
   onFindItem: (item: ClosetItem) => Promise<{ item: ClosetItem; note: string; brandSuggestion: string }>;
   shopsFor: string | null;
   defaultUnits?: SizeUnits;
@@ -2099,7 +2222,6 @@ function ClosetGrid({
                 ["Sub-Category", selected.sub_category + (selected.sub_category_confidence === "low" ? " ⚠" : "")],
                 ["Colors", selected.colors.join(", ")],
                 ["Pattern", selected.pattern],
-                ["Fit", selected.fit || "—"],
                 ["Material", selected.material || "—"],
               ].map((pair) => (
                 <div
@@ -2115,6 +2237,14 @@ function ClosetGrid({
                   </span>
                 </div>
               ))}
+              <ItemFitField
+                item={selected}
+                canEdit={!saveState[selected.id]}
+                onSave={async (fit) => {
+                  const updated = await onSaveFit(selected, fit);
+                  setSelected(updated);
+                }}
+              />
             </div>
             <ItemSizeSection
               item={selected}
@@ -2803,6 +2933,13 @@ export default function App() {
   };
 
   // Saves the person's brand (brand_source 'user' on the server). No lookup.
+  const changeItemFit = async (item: ClosetItem, fit: string): Promise<ClosetItem> => {
+    const stored = await updateItemFit(item.id, fit);
+    const updated: ClosetItem = { ...item, fit: stored };
+    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, fit: stored } : i)));
+    return updated;
+  };
+
   const changeItemBrand = async (item: ClosetItem, brand: string): Promise<ClosetItem> => {
     const stored = await updateItemBrand(item.id, brand);
     const updated: ClosetItem = { ...item, brand: stored };
@@ -2868,6 +3005,7 @@ export default function App() {
       fit_waist_cm: partial.fit_waist_cm ?? null,
       fit_hip_cm: partial.fit_hip_cm ?? null,
       fit_source: partial.fit_source ?? null,
+      category_source: partial.category_source ?? null,
     };
     setItems((prev) => [item, ...prev]);
     void persist(item, meta || {});
@@ -3075,6 +3213,7 @@ export default function App() {
               onReclassify={changeItemType}
               onSaveSize={changeItemSize}
               onSaveBrand={changeItemBrand}
+              onSaveFit={changeItemFit}
               onFindItem={findItem}
               shopsFor={prof?.profile?.shops_for ?? null}
               defaultUnits={prof?.measurements?.units}

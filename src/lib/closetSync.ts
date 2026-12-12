@@ -186,10 +186,11 @@ export async function saveItem(item: ClosetItem, meta: AddMeta): Promise<void> {
       sub_category_confidence: item.sub_category_confidence,
       colors: item.colors,
       pattern: item.pattern,
-      fit: item.fit,
+      garment_fit: item.fit ?? null,
       brand: item.brand,
       material: item.material,
       channel: channelOf(item),
+      category_source: item.category_source ?? null,
       images,
       raw: meta.raw ?? null,
       ...sizePayload(item),
@@ -315,6 +316,31 @@ export async function updateItemSize(
   }
   const body = await res.json();
   return sizeFieldsOf(body?.item ?? {});
+}
+
+// Saves the person's garment fit (Slim, Regular, ...) for a saved item; ""
+// clears it. Returns the stored fit (null = none).
+export async function updateItemFit(id: string, fit: string): Promise<string | null> {
+  const res = await authFetch("/api/items", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, garment_fit: fit || null }),
+  });
+  if (!res.ok) {
+    let message = "Couldn't save the fit. Please try again.";
+    if (res.status === 404) message = "This item no longer exists. Please refresh the page.";
+    else {
+      try {
+        const body = await res.json();
+        if (body?.error) message = body.error;
+      } catch {
+        /* keep the generic message */
+      }
+    }
+    throw new Error(message);
+  }
+  const body = await res.json();
+  return typeof body?.item?.fit === "string" ? body.item.fit : null;
 }
 
 // Saves the person's brand for a saved item (server sets brand_source 'user';

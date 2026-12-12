@@ -1,5 +1,6 @@
 // Helper for scripts/rls-two-account-test.mjs: calls the real api/items.ts
-// PATCH handler in-process as a given user, and prints {"status": N} only.
+// handler in-process as a given user (PATCH, or ITEMS_TEST_METHOD=POST), and
+// prints {"status": N} only.
 // Inputs come from environment variables set by the test (never printed):
 //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_PUBLISHABLE_KEY,
 //   ITEMS_TEST_TOKEN (the caller's access token), ITEMS_TEST_BODY (JSON body).
@@ -14,7 +15,7 @@ try {
 }
 
 const req = {
-  method: "PATCH",
+  method: process.env.ITEMS_TEST_METHOD === "POST" ? "POST" : "PATCH",
   headers: { authorization: `Bearer ${process.env.ITEMS_TEST_TOKEN ?? ""}` },
   query: {},
   body,

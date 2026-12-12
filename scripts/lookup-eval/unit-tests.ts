@@ -1420,3 +1420,27 @@ test("(44) branded lookup: a .ru result is dropped before reading, others still 
   const row = r.log.inserts.find((i) => i.table === "match_attempts")?.rows.find((x: any) => x.decode_method === "lookup:search1");
   assert.deepEqual(row.candidate.blocked_country, ["vince-shop.example.ru"]);
 });
+
+import { categorySourceFor } from "../../src/lib/categorySource.ts";
+
+test("(45) category_source per channel; a new Camera item ('guess') lets the lookup's guessed-type rule apply", () => {
+  // Tag Scan: printed type → label, otherwise guess; an actual change → user
+  assert.equal(categorySourceFor("tag", { aiSource: "label" }), "label");
+  assert.equal(categorySourceFor("tag", { aiSource: "guess" }), "guess");
+  assert.equal(categorySourceFor("tag", { aiSource: undefined }), "guess");
+  assert.equal(categorySourceFor("tag", { aiSource: "label", userChanged: true }), "user");
+  // Camera: guess, unless the person changed the type
+  assert.equal(categorySourceFor("camera"), "guess");
+  assert.equal(categorySourceFor("camera", { userChanged: false }), "guess");
+  assert.equal(categorySourceFor("camera", { userChanged: true }), "user");
+  // Manual: always the person's own
+  assert.equal(categorySourceFor("manual"), "user");
+
+  // A Camera item as now saved: an exact page replaces the guessed type (rule 4)
+  const camera = row({ category: "Top", subcategory: "Sweater", category_source: categorySourceFor("camera"), brand_source: null });
+  assert.deepEqual(sourceChanges(camera, cand({ level: "exact" })), { category: "Dress", subcategory: "Midi Dress", category_source: "product_page", emoji: "👗" });
+  // Before this change the column was saved empty: the rule never applied
+  assert.deepEqual(sourceChanges(row({ category: "Top", subcategory: "Sweater", category_source: null, brand_source: null }), cand({ level: "exact" })), {});
+  // A type the person changed on the confirm screen is never replaced
+  assert.deepEqual(sourceChanges(row({ category_source: categorySourceFor("camera", { userChanged: true }) }), cand({ level: "exact" })), {});
+});

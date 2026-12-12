@@ -58,6 +58,50 @@ function UnitSwitch({ units, onChange }: { units: SizeUnits; onChange: (u: SizeU
   );
 }
 
+// The label size controls (as printed + size system), shared by the item card
+// and the Tag Scan "Save without brand" step.
+export function SizeInputs({
+  printed,
+  system,
+  onPrinted,
+  onSystem,
+}: {
+  printed: string;
+  system: string;
+  onPrinted: (v: string) => void;
+  onSystem: (v: string) => void;
+}) {
+  return (
+    <>
+      <label className="block text-xs" style={{ color: "var(--mid-grey)" }}>
+        Size as printed
+        <input
+          value={printed}
+          onChange={(e) => onPrinted(e.target.value.slice(0, 20))}
+          placeholder="e.g. S, 38, W32 L34"
+          className="mt-1 w-full rounded-lg px-2 py-1.5 text-sm"
+          style={{ border: "1px solid var(--warm-grey)", color: "var(--ink)" }}
+        />
+      </label>
+      <label className="block text-xs" style={{ color: "var(--mid-grey)" }}>
+        Size system
+        <select
+          value={system}
+          onChange={(e) => onSystem(e.target.value)}
+          className="mt-1 w-full rounded-lg px-2 py-1.5 text-sm"
+          style={{ border: "1px solid var(--warm-grey)", color: "var(--ink)", background: "white" }}
+        >
+          {SIZE_SYSTEMS.map((s) => (
+            <option key={s} value={s}>
+              {SYSTEM_LABELS[s] || s}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+}
+
 export function ItemSizeSection({
   item,
   units,
@@ -212,31 +256,7 @@ export function ItemSizeSection({
 
       {editing && (
         <div className="space-y-2 rounded-xl p-3" style={{ background: "white", border: "1px solid var(--warm-grey)" }}>
-          <label className="block text-xs" style={{ color: "var(--mid-grey)" }}>
-            Size as printed
-            <input
-              value={printed}
-              onChange={(e) => setPrinted(e.target.value.slice(0, 20))}
-              placeholder="e.g. S, 38, W32 L34"
-              className="mt-1 w-full rounded-lg px-2 py-1.5 text-sm"
-              style={{ border: "1px solid var(--warm-grey)", color: "var(--ink)" }}
-            />
-          </label>
-          <label className="block text-xs" style={{ color: "var(--mid-grey)" }}>
-            Size system
-            <select
-              value={system}
-              onChange={(e) => setSystem(e.target.value)}
-              className="mt-1 w-full rounded-lg px-2 py-1.5 text-sm"
-              style={{ border: "1px solid var(--warm-grey)", color: "var(--ink)", background: "white" }}
-            >
-              {SIZE_SYSTEMS.map((s) => (
-                <option key={s} value={s}>
-                  {SYSTEM_LABELS[s] || s}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SizeInputs printed={printed} system={system} onPrinted={setPrinted} onSystem={setSystem} />
           <p className="text-xs pt-1" style={{ color: "var(--mid-grey)" }}>
             Fits a body of ({unitLabel}), leave empty if unknown
           </p>

@@ -190,6 +190,16 @@ function parseItem(body: any, userId: string): ParsedItem | { error: string } {
   const sizeCols = parseSizeColumns(body, channel);
   if ("error" in sizeCols) return { error: sizeCols.error as string };
 
+  // Category source on first save: "user" (picked or confirmed by the
+  // person) or "guess" from any channel, "label" only from a tag read.
+  // "product_page" is set by the lookup only. Anything else: not stored.
+  const categorySource =
+    body.category_source === "user" || body.category_source === "guess"
+      ? body.category_source
+      : body.category_source === "label" && channel === "tag"
+        ? "label"
+        : null;
+
   const row: Record<string, unknown> = {
     ...sizeCols,
     id,
@@ -198,10 +208,14 @@ function parseItem(body: any, userId: string): ParsedItem | { error: string } {
     category,
     subcategory: text(body.sub_category, 60),
     subcategory_confidence: confidence,
+    category_source: categorySource,
     brand: text(body.brand, 80),
     material: text(body.material, 120),
     pattern: text(body.pattern, 40),
-    fit: text(body.fit, 30),
+    // Garment fit (Slim, Regular, ...). Sent as garment_fit, because "fit"
+    // in this body is the body-measurement object (parseSizeColumns); a
+    // plain string "fit" from older clients is still accepted.
+    fit: text(body.garment_fit !== undefined ? body.garment_fit : typeof body.fit === "string" ? body.fit : null, 30),
     color_names: colors,
     color_hex: COLOR_HEX[colors[0]] ?? DEFAULT_HEX,
     ingestion_channel: channel,
@@ -381,7 +395,10 @@ export default async function handler(req: any, res: any) {
       const changesSize = body.size !== undefined;
       const changesFit = body.fit !== undefined;
       const changesBrand = body.brand !== undefined;
-      if (!changesType && !changesSize && !changesFit && !changesBrand) {
+      // Garment fit (the fit column: Slim, Regular, ...). It has no source
+      // column; fit_source belongs to the body measurements (fit_*_cm).
+      const changesGarmentFit = body.garment_fit !== undefined;
+      if (!changesType && !changesSize && !changesFit && !changesBrand && !changesGarmentFit) {
         return res.status(400).json({ error: "Nothing to change." });
       }
 
@@ -396,6 +413,13 @@ export default async function handler(req: any, res: any) {
         const b = realBrand(body.brand);
         if (b.length > 80) return res.status(400).json({ error: "Brand is too long." });
         brandValue = b || "Unknown";
+      }
+
+      if (changesGarmentFit && body.garment_fit !== null && typeof body.garment_fit !== "string") {
+        return res.status(400).json({ error: "Invalid fit." });
+      }
+      if (changesGarmentFit && typeof body.garment_fit === "string" && body.garment_fit.trim().length > 30) {
+        return res.status(400).json({ error: "Fit is too long." });
       }
 
       const category = typeof body.category === "string" ? body.category : "";
@@ -447,6 +471,7 @@ export default async function handler(req: any, res: any) {
       if (!current) return res.status(404).json({ error: "Item not found." });
 
       const changes: Record<string, unknown> = { ...sizeChanges, user_confirmed: true };
+      if (changesGarmentFit) changes.fit = text(body.garment_fit, 30);
       if (changesBrand) {
         changes.brand = brandValue;
         changes.brand_source = "user";
