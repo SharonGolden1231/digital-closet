@@ -44,6 +44,85 @@ function barcodeParts(barcode: string): { section: string; model: string; fabric
   };
 }
 
+// ---------- Inditex group without a printed brand (Sharon 2026-12-12) ----------
+// A label with no brand but a valid 14-digit Inditex barcode (check digit OK,
+// and its MODEL/FABRIC equal to the style code when one is printed) belongs to
+// the Inditex group. The brand itself is unknown: search only within the
+// group's own shop sites, and a brand found there is only ever a suggestion.
+export const INDITEX_SITES: Record<string, string> = {
+  "zara.com": "Zara",
+  "massimodutti.com": "Massimo Dutti",
+  "pullandbear.com": "Pull&Bear",
+  "bershka.com": "Bershka",
+  "stradivarius.com": "Stradivarius",
+  "oysho.com": "Oysho",
+  "zarahome.com": "Zara Home",
+  "lefties.com": "Lefties",
+};
+
+export type InditexCodes = { section: string; model: string; fabric: string; colour: string };
+
+export function inditexCodes(label: LabelData): InditexCodes | null {
+  if (label.brand) return null;
+  const bc = label.barcode ? barcodeParts(label.barcode) : null;
+  if (!bc) return null;
+  if (label.style_code) {
+    const mf = modelAndFabric(label.style_code);
+    if (!mf || mf.model !== bc.model || mf.fabric !== bc.fabric) return null; // codes disagree: never guess
+  }
+  return { section: bc.section, model: bc.model, fabric: bc.fabric, colour: bc.colour };
+}
+
+// The code as it appears in Inditex product addresses: section digit (0 on
+// most labels; Oysho uses the barcode's first digit) + MODEL + FABRIC,
+// e.g. "06688555" (massimodutti.com/...-l06688555, zara.com/...-p06688555.html).
+export function inditexUrlCode(c: InditexCodes): string {
+  return `${c.section}${c.model}${c.fabric}`;
+}
+
+// Strict match (Sharon 2026-12-12): BOTH model and fabric exactly. Address
+// with l/p + section-or-0 + MMMMFFF, or "MMMM/FFF" in the text. Same model
+// with another fabric (6688/588 for 6688/555) is no match.
+export function inditexStrictMatch(c: InditexCodes, url: string, text: string): boolean {
+  const mf = `${c.model}${c.fabric}`;
+  const prefixes = Array.from(new Set(["0", c.section]));
+  const urlRe = new RegExp(`[lp](?:${prefixes.join("|")})${mf}(?!\\d)`, "i");
+  if (urlRe.test(url)) return true;
+  const textRe = new RegExp(`(?<!\\d)${c.model}\\s*/\\s*${c.fabric}(?!\\d)`);
+  return textRe.test(text);
+}
+
+// The Inditex brand whose shop a URL is on ("" = not an Inditex shop).
+export function inditexBrandForUrl(url: string): string {
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+  for (const [domain, brand] of Object.entries(INDITEX_SITES)) {
+    if (host === domain || host.endsWith("." + domain)) return brand;
+  }
+  return "";
+}
+
+// Search 1 for such a label: the URL-form code, limited to the Inditex shop
+// sites (Firecrawl honours site: with OR, verified by Sharon 2026-12-12).
+export function inditexSearchQuery(label: LabelData): string | null {
+  const c = inditexCodes(label);
+  if (!c) return null;
+  const sites = Object.keys(INDITEX_SITES).map((d) => `site:${d}`).join(" OR ");
+  return `${inditexUrlCode(c)} ${sites}`;
+}
+
+// Fallback (only when the site search gave nothing that passes the strict
+// match): one open-web search for either written form of the code.
+export function inditexFallbackQuery(label: LabelData): string | null {
+  const c = inditexCodes(label);
+  if (!c) return null;
+  return `"${c.model}/${c.fabric}" OR "${inditexUrlCode(c)}"`;
+}
+
 // Product addresses to try, in order (es, then us). Empty when the brand is
 // not printed, has no verified route, or the codes are incomplete.
 export function buildDirectUrls(label: LabelData): string[] {

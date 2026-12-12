@@ -3,12 +3,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildDirectUrls } from "../../api/_lib/lookup/direct-routes.ts";
+import { buildDirectUrls, inditexCodes, inditexBrandForUrl, inditexSearchQuery, inditexFallbackQuery, inditexStrictMatch, inditexUrlCode } from "../../api/_lib/lookup/direct-routes.ts";
 import { isBlocked, isBrandSite, isLtkPost, isShoppingSite, listingFromUrl, normalizeUrl, pictureNotAllowed } from "../../api/_lib/lookup/blocked.ts";
 import { Budget, MAX_CREDITS_PER_ITEM, MAX_MODEL_CALLS_PER_ITEM, LookupTimeout, stepTimeoutMs } from "../../api/_lib/lookup/budget.ts";
 import { isDuplicate, validBarcode } from "../../api/_lib/lookup/duplicates.ts";
 import { referenceInText, judgeLevel, colourCodesAfterReference, colourScore, isSupplierCode, garmentType, looksPrinted, patternFamily, itemPatternFamily, statedDepartment, differentColour, brandsAgree, brandNamedIn, ltkProductLink } from "../../api/_lib/lookup/extract.ts";
-import { sourceChanges, brandSuggestion, chooseChanges, pickDistinct, titleKey, reviewStatusFor, readableHit, orderByColour, labelFromItem, type Candidate, type ItemRow, type LabelData } from "../../api/_lib/lookup/pipeline.ts";
+import { sourceChanges, brandSuggestion, changesFor, inditexReadableHits, rnCaFromRaw, chooseChanges, pickDistinct, titleKey, reviewStatusFor, readableHit, orderByColour, labelFromItem, type Candidate, type ItemRow, type LabelData } from "../../api/_lib/lookup/pipeline.ts";
 import { normalizeLabelResult } from "../../api/_lib/label-prompt.ts";
 import { TIME_BUDGET_MS } from "../../api/_lib/lookup/budget.ts";
 import { buildSearch1Query, buildSearch2Query, onlyShortDigitGroups, readPage, searchWeb, type PageRead } from "../../api/_lib/lookup/search.ts";
@@ -197,14 +197,19 @@ test("search 1 order: model name, brand + code, code, barcode", () => {
   assert.equal(buildSearch1Query(label({ brand: "Reiss", model_name: "LARA", style_code: "SG 29.2.248.03", garment_colour: "Beige" })), '"Reiss" LARA Beige');
   assert.equal(buildSearch1Query(label({ brand: "Acquaverde", model_name: "CLYDE" })), '"Acquaverde" CLYDE');
   assert.equal(buildSearch1Query(label({ brand: "Aritzia", style_code: "122897" })), "Aritzia 122897"); // brand + code: no quotes
-  assert.equal(buildSearch1Query(label({ style_code: "122897" })), "122897"); // lone code: no quotes
+  // lone code, no brand, nothing to narrow it: no search (Sharon 2026-12-12)
+  assert.equal(buildSearch1Query(label({ style_code: "122897" })), null);
+  assert.equal(buildSearch1Query(label({ style_code: "122897", rn_ca: ["RN 52469"] })), "122897"); // lone code + RN: no quotes
   assert.equal(buildSearch1Query(label({ style_code: "A9032-1206", model_name: "PARKER" })), '"A9032-1206" PARKER');
   assert.equal(buildSearch1Query(label({ brand: "Alo" })), null);
 });
-test("brand missing: 13-digit barcode first, 14-digit Inditex barcode never, short digit groups never alone", () => {
+test("brand missing: 13-digit barcode first, 14-digit Inditex barcode only within Inditex sites, short digit groups never alone", () => {
   assert.equal(buildSearch1Query(label({ style_code: "122897", barcode: "8445791512981" })), "8445791512981");
-  assert.equal(buildSearch1Query(label({ style_code: "6688/555", barcode: "06688555716023" })), "6688/555");
-  assert.equal(buildSearch1Query(label({ barcode: "06688555716023" })), null);
+  // code + 14-digit Inditex barcode, no brand: MODEL/FABRIC within Inditex sites (Sharon 2026-12-12)
+  assert.match(buildSearch1Query(label({ style_code: "6688/555", barcode: "06688555716023" })) ?? "", /^06688555 site:zara\.com OR /);
+  assert.match(buildSearch1Query(label({ barcode: "06688555716023" })) ?? "", /^06688555 site:/);
+  // codes disagree: never guess, no search
+  assert.equal(buildSearch1Query(label({ style_code: "6688/556", barcode: "06688555716023" })), null);
   assert.equal(buildSearch1Query(label({ style_code: "3 7 312", barcode: "8445791512981" })), "8445791512981");
   assert.equal(buildSearch1Query(label({ style_code: "3 7 312" })), null);
   assert.equal(onlyShortDigitGroups("3 7 312"), true);
@@ -1148,6 +1153,37 @@ test("(29) brand 'Unknown' (any case) counts as no brand: not searched, not a du
   assert.equal(isDuplicate(item("a", { brand: "Unknown" }), item("b", { brand: "unknown" })), false);
 });
 
+test("(30) no brand: barcode-only search allowed", () => {
+  assert.equal(buildSearch1Query(label({ barcode: "8445791512981" })), "8445791512981"); // EAN-13
+  assert.equal(buildSearch1Query(label({ barcode: "012345678905" })), "012345678905"); // UPC-A (12)
+  assert.match(buildSearch1Query(label({ barcode: "06688555716023" })) ?? "", /site:massimodutti\.com/); // 14-digit Inditex: Inditex sites only (test 34)
+  // code + searchable barcode with nothing to narrow the code: the barcode is searched, not the code
+  assert.equal(buildSearch1Query(label({ style_code: "122897", barcode: "012345678905" })), "012345678905");
+});
+
+test("(31) no brand: style code only with RN/CA or model name, never alone", () => {
+  assert.equal(buildSearch1Query(label({ style_code: "AM0781" })), null);
+  assert.equal(buildSearch1Query(label({ style_code: "AM0781", rn_ca: [] })), null);
+  assert.equal(buildSearch1Query(label({ style_code: "AM0781", rn_ca: ["RN 52469"] })), "AM0781");
+  assert.equal(buildSearch1Query(label({ style_code: "AM0781", rn_ca: ["CA 12345"] })), "AM0781");
+  assert.equal(buildSearch1Query(label({ style_code: "AM0781", model_name: "PARKER" })), '"AM0781" PARKER');
+  // RN / CA allow the search but are never part of the query
+  assert.ok(!/RN|52469/.test(buildSearch1Query(label({ style_code: "AM0781", rn_ca: ["RN 52469"] })) ?? ""));
+  // composition, size, country do not narrow a code
+  assert.equal(buildSearch1Query(label({ style_code: "AM0781", composition: "100% cotton", size: "M" })), null);
+  // a brand still searches brand + code without RN/CA
+  assert.equal(buildSearch1Query(label({ brand: "Aritzia", style_code: "AM0781" })), "Aritzia AM0781");
+});
+
+test("(32) RN / CA read from label-read other_codes and from Tag Scan extracted fields", () => {
+  assert.deepEqual(rnCaFromRaw({ other_codes: [{ label: "RN", value: "52469" }, { label: "CA", value: "12345" }, { label: "PO", value: "9" }] }), ["RN 52469", "CA 12345"]);
+  assert.deepEqual(rnCaFromRaw({ other_codes: [{ label: "code", value: "RN 52469" }] }), ["RN 52469"]);
+  assert.deepEqual(rnCaFromRaw({ extracted: { rn_number: "RN 52469", ca_number: "12345" } }), ["RN 52469", "CA 12345"]);
+  assert.deepEqual(rnCaFromRaw({ extracted: { rn_number: "", ca_number: "N/A" } }), []);
+  assert.deepEqual(rnCaFromRaw(null), []);
+  assert.deepEqual(labelFromItem({ ...row(), raw_model_output: { extracted: { rn_number: "RN 52469" } } }).rn_ca, ["RN 52469"]);
+});
+
 test("(33) brand set by the person (brand_source 'user') is never overwritten; a found brand is a suggestion", () => {
   const strong = cand({ level: "exact" });
   // user's own brand: no brand change, suggestion offered
@@ -1166,4 +1202,112 @@ test("(33) brand set by the person (brand_source 'user') is never overwritten; a
   assert.equal(sourceChanges(row({ brand: "Unknown", brand_source: null, subcategory: "Dress" }), strong).brand, "Reiss");
   assert.equal(brandSuggestion(row({ brand: "Unknown", brand_source: null }), strong), "");
   assert.equal(brandSuggestion(row({ brand: "REISS", brand_source: "label" }), strong), "");
+});
+
+test("(34) no brand + 14-digit Inditex barcode: Inditex group inferred, search within Inditex sites only", () => {
+  const md = label({ style_code: "6688/555", color_code: "716", barcode: "06688555716023" });
+  assert.deepEqual(inditexCodes(md), { section: "0", model: "6688", fabric: "555", colour: "716" });
+  assert.deepEqual(inditexCodes(label({ barcode: "06688555716023" })), { section: "0", model: "6688", fabric: "555", colour: "716" }); // no style code
+  assert.equal(inditexCodes(label({ brand: "Massimo Dutti", style_code: "6688/555", barcode: "06688555716023" })), null); // brand printed: normal rules
+  assert.equal(inditexCodes(label({ style_code: "6688/556", barcode: "06688555716023" })), null); // codes disagree
+  assert.equal(inditexCodes(label({ barcode: "06688555716024" })), null); // bad check digit
+  assert.equal(inditexCodes(label({ barcode: "8445791512981" })), null); // 13 digits: not Inditex 14
+  const q = inditexSearchQuery(md) ?? "";
+  assert.ok(q.startsWith("06688555 "), q); // URL form: 0 + model + fabric
+  for (const d of ["zara.com", "massimodutti.com", "pullandbear.com", "bershka.com", "stradivarius.com", "oysho.com"]) assert.ok(q.includes(`site:${d}`), d);
+  assert.ok(!q.includes('"'), "code unquoted");
+  assert.ok(!q.includes("06688555716023"), "barcode itself not searched");
+  assert.equal(buildSearch1Query(md), q);
+});
+
+test("(35) Inditex-inferred label: only Inditex shop results are read; brand from shop host", () => {
+  const md = label({ style_code: "6688/555", barcode: "06688555716023" });
+  const h = (url: string, title = "Wool sweater", description = "Ref 6688/555/716") => ({ url, title, description });
+  assert.equal(readableHit(md, h("https://www.massimodutti.com/es/jersey-lana-l06688555")), true);
+  assert.equal(readableHit(md, h("https://www.zara.com/us/en/sweater-p06688555.html")), true);
+  assert.equal(readableHit(md, h("https://www.ebay.com/itm/123")), false);
+  assert.equal(readableHit(md, h("https://www.zillow.com/homedetails/6688-555")), false);
+  assert.equal(inditexBrandForUrl("https://www.massimodutti.com/es/x"), "Massimo Dutti");
+  assert.equal(inditexBrandForUrl("https://zara.com/us"), "Zara");
+  assert.equal(inditexBrandForUrl("https://www.pullandbear.com/es/x"), "Pull&Bear");
+  assert.equal(inditexBrandForUrl("https://notzara.com/x"), "");
+  assert.equal(inditexBrandForUrl("https://www.ebay.com/x"), "");
+});
+
+test("(36) Inditex-inferred brand is never written, only suggested", () => {
+  const strong = cand({ level: "exact", url: "https://www.massimodutti.com/es/x-l06688555", brand: "" });
+  const item = row({ brand: null, brand_source: null, subcategory: "Dress" });
+  // brand never in the changes, even though the item has no brand
+  assert.equal(changesFor(item, cand({ level: "exact", brand: "Massimo Dutti" }), true).brand, undefined);
+  assert.equal(changesFor(item, cand({ level: "exact", brand: "Massimo Dutti" }), true).brand_source, undefined);
+  // category rules still apply
+  assert.equal(changesFor(item, cand({ level: "exact" }), true).category, "Dress");
+  // suggestion: the page's brand, else the Inditex shop it is on
+  assert.equal(brandSuggestion(item, cand({ level: "exact", brand: "Massimo Dutti" }), true), "Massimo Dutti");
+  assert.equal(brandSuggestion(item, strong, true), "Massimo Dutti");
+  // weak match: nothing
+  assert.equal(brandSuggestion(item, { ...strong, level: "similar" as any }, true), "");
+  // not inferred (no Inditex rule): unchanged behaviour, brand filled, no suggestion
+  assert.equal(changesFor(item, cand({ level: "exact", brand: "Reiss" }), false).brand, "Reiss");
+  assert.equal(brandSuggestion(item, cand({ level: "exact", brand: "Reiss" }), false), "");
+});
+
+test("(37) Inditex strict match: model AND fabric exactly (6688/555 vs 6688/588 and 6688/597)", () => {
+  const c = inditexCodes(label({ style_code: "6688/555", barcode: "06688555716023" }))!;
+  assert.equal(inditexUrlCode(c), "06688555");
+  // URL forms l0MMMMFFF / p0MMMMFFF
+  assert.equal(inditexStrictMatch(c, "https://www.massimodutti.com/es/jersey-l06688555", ""), true);
+  assert.equal(inditexStrictMatch(c, "https://www.zara.com/us/en/sweater-p06688555.html", ""), true);
+  assert.equal(inditexStrictMatch(c, "https://www.massimodutti.com/es/jersey-l06688555?colorId=716", ""), true);
+  // text form MMMM/FFF
+  assert.equal(inditexStrictMatch(c, "https://x.example/p", "Ref. 6688/555/716"), true);
+  assert.equal(inditexStrictMatch(c, "https://x.example/p", "REF 6688 / 555"), true);
+  // same model, different fabric: no match
+  for (const f of ["588", "597"]) {
+    assert.equal(inditexStrictMatch(c, `https://www.massimodutti.com/es/jersey-l06688${f}`, ""), false, f);
+    assert.equal(inditexStrictMatch(c, `https://www.zara.com/us/en/x-p06688${f}.html`, ""), false, f);
+    assert.equal(inditexStrictMatch(c, "https://x.example/p", `Ref. 6688/${f}/716`), false, f);
+  }
+  // digits glued on either side are not a match
+  assert.equal(inditexStrictMatch(c, "https://x.example/p", "16688/555"), false);
+  assert.equal(inditexStrictMatch(c, "https://x.example/p", "6688/5551"), false);
+  assert.equal(inditexStrictMatch(c, "https://x.example/l066885551", ""), false);
+  // the code without l/p in the address is not the product address form
+  assert.equal(inditexStrictMatch(c, "https://x.example/06688555", ""), false);
+});
+
+test("(38) Inditex hits: site search keeps Inditex shops with a strict match; fallback keeps any allowed site with one", () => {
+  const c = inditexCodes(label({ style_code: "6688/555", barcode: "06688555716023" }))!;
+  const h = (url: string, title = "", description = "") => ({ url, title, description });
+  const hits = [
+    h("https://www.massimodutti.com/es/jersey-l06688555", "Wool jersey"),
+    h("https://www.massimodutti.com/es/jersey-l06688588", "Wool jersey"), // near-miss: other fabric
+    h("https://www.zara.com/us/en/x-p06688597.html"), // near-miss
+    h("https://www.ebay.com/itm/1", "Massimo Dutti jumper ref 6688/555/716"),
+    h("https://www.pinterest.com/pin/123/", "6688/555 Massimo Dutti"),
+    h("https://www.instagram.com/p/abc/", "6688/555"),
+    h("https://www.instagram.com/reel/abc/", "6688/555"),
+    h("https://www.facebook.com/x", "6688/555"),
+    h("https://www.zillow.com/homedetails/6688-555"),
+  ];
+  const site = inditexReadableHits(c, hits, false, new Set()).map((x) => x.url);
+  assert.deepEqual(site, ["https://www.massimodutti.com/es/jersey-l06688555"]);
+  const open = inditexReadableHits(c, hits, true, new Set()).map((x) => x.url);
+  assert.deepEqual(open, [
+    "https://www.massimodutti.com/es/jersey-l06688555",
+    "https://www.ebay.com/itm/1",
+    "https://www.pinterest.com/pin/123/",
+    "https://www.instagram.com/p/abc/",
+  ]);
+  // only near-misses on the site search: nothing passes (→ the fallback runs)
+  assert.deepEqual(inditexReadableHits(c, hits.slice(1, 3), false, new Set()), []);
+  // already read: not again
+  assert.deepEqual(inditexReadableHits(c, hits.slice(0, 1), false, new Set(["https://www.massimodutti.com/es/jersey-l06688555"])), []);
+});
+
+test("(39) Inditex fallback query: both written forms, open web", () => {
+  const md = label({ style_code: "6688/555", barcode: "06688555716023" });
+  assert.equal(inditexFallbackQuery(md), '"6688/555" OR "06688555"');
+  assert.equal(inditexFallbackQuery(label({ brand: "Massimo Dutti", style_code: "6688/555", barcode: "06688555716023" })), null);
+  assert.ok(!(inditexFallbackQuery(md) ?? "").includes("site:"));
 });

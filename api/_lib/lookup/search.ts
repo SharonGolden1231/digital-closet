@@ -14,6 +14,7 @@ import {
   stepTimeoutMs,
 } from "./budget.js";
 import { productCode } from "./extract.js";
+import { inditexSearchQuery } from "./direct-routes.js";
 import type { LabelData } from "./pipeline.js";
 
 const API = "https://api.firecrawl.dev/v2";
@@ -55,6 +56,9 @@ export interface PaidCall<T> {
   credits: number;
   costUsd: number;
   ms: number;
+  // Credits as reported by the provider's answer; null = not reported (the
+  // planned amount is then charged to the budget).
+  reportedCredits?: number | null;
 }
 
 async function firecrawlPost(path: string, body: unknown, timeoutMs: number): Promise<{ status: number; json: any }> {
@@ -87,6 +91,7 @@ export async function searchWeb(query: string, budget: Budget): Promise<PaidCall
   const started = Date.now();
   let hits: SearchHit[] = [];
   let charged = CREDITS_SEARCH_10;
+  let reported: number | null = null;
   try {
     const { status, json } = await firecrawlPost(
       "/search",
@@ -102,6 +107,8 @@ export async function searchWeb(query: string, budget: Budget): Promise<PaidCall
       stepTimeoutMs(budget, SEARCH_TIMEOUT_MS + 1_000)
     );
     charged = creditsCharged(json, CREDITS_SEARCH_10);
+    const r = Number(json?.creditsUsed ?? json?.data?.metadata?.creditsUsed);
+    reported = Number.isFinite(r) && r >= 0 ? r : null;
     if (status === 200 && json?.success !== false) {
       const web = Array.isArray(json?.data?.web) ? json.data.web : Array.isArray(json?.data) ? json.data : [];
       hits = web
@@ -119,7 +126,7 @@ export async function searchWeb(query: string, budget: Budget): Promise<PaidCall
     console.error("Lookup search error:", e?.name ?? "error");
   }
   const costUsd = budget.addCredits(charged);
-  return { value: hits, credits: charged, costUsd, ms: Date.now() - started };
+  return { value: hits, credits: charged, costUsd, ms: Date.now() - started, reportedCredits: reported };
 }
 
 // One plain page read (markdown). Returns null when the budget refuses it.
@@ -237,7 +244,13 @@ export function searchableBarcode(barcode: string): string {
 //   2. brand + style code              → `{brand} {style_code}` (no quotes; 0
 //                                         results → once more with the code alone)
 //   3. no brand, 13-digit barcode      → `{barcode}`
-//   4. style code, no brand            → `{style_code}` (or `"{style_code}" {model_name}`)
+//   4. style code, no brand            → `{style_code}` (or `"{style_code}" {model_name}`),
+//                                         ONLY when the label also has a model name or an
+//                                         RN / CA number (Sharon 2026-12-12); a bare code
+//                                         alone is never searched
+//   3b. no brand, 14-digit Inditex barcode (check digit OK, agrees with the
+//       style code) → `{MODEL}/{FABRIC} site:zara.com OR site:massimodutti.com ...`
+//       Inditex shop results only; a brand found is a suggestion only
 //   5. other barcode (not 14-digit)    → `{barcode}`
 // Supplier codes (SG, RN, PO, CA, cut) and codes made only of short digit
 // groups are never searched.
@@ -252,7 +265,14 @@ export function buildSearch1Query(label: LabelData): string | null {
   }
   if (label.brand && code) return `${clean(label.brand)} ${clean(code)}`;
   if (!label.brand && barcode.length === 13) return barcode;
-  if (code) return label.model_name ? `${q(code)} ${clean(label.model_name)}` : clean(code);
+  // No brand, 14-digit Inditex barcode agreeing with the code: MODEL/FABRIC
+  // within the Inditex shop sites only (results elsewhere are dropped).
+  const inditex = inditexSearchQuery(label);
+  if (inditex) return inditex;
+  // No brand: the code is searched only with a narrowing field. RN / CA only
+  // allow the search; they are never part of the query.
+  const narrowed = !!label.model_name || (label.rn_ca ?? []).length > 0;
+  if (code && narrowed) return label.model_name ? `${q(code)} ${clean(label.model_name)}` : clean(code);
   if (barcode) return barcode;
   return null;
 }

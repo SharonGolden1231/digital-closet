@@ -33,7 +33,15 @@ import {
 } from "./budget.js";
 import { findInCache, levelOfCatalogRow, upsertCatalog, type CatalogRow } from "./cache.js";
 import { compareCandidates, mergeSame } from "./compare.js";
-import { buildDirectUrls, looksLikeInditexProduct } from "./direct-routes.js";
+import {
+  buildDirectUrls,
+  inditexBrandForUrl,
+  inditexCodes,
+  inditexFallbackQuery,
+  inditexStrictMatch,
+  looksLikeInditexProduct,
+  type InditexCodes,
+} from "./direct-routes.js";
 import { findDuplicates, validBarcode, type DupMatch } from "./duplicates.js";
 import {
   barcodeInText,
@@ -72,7 +80,7 @@ export type MatchLevel = "exact" | "other_colour" | "same_model" | "similar" | "
 export type ValueSource = "label" | "product_page" | "user" | "guess";
 // "read" = a search 1 result; "rule9" = the brand-site same-type listing read
 // when no search 1 result names the code (rule 9).
-type Stage = "dup" | "cache" | "direct" | "search1" | "read" | "rule9" | "search2" | "ltk" | "compare" | "skip" | "none";
+type Stage = "dup" | "cache" | "direct" | "search1" | "read" | "rule9" | "search2" | "fallback" | "ltk" | "compare" | "skip" | "none";
 
 export const LEVEL_RANK: Record<MatchLevel, number> = { exact: 4, other_colour: 3, same_model: 2, similar: 1, none: 0 };
 const STRONG: MatchLevel[] = ["exact", "other_colour", "same_model"];
@@ -106,6 +114,9 @@ export interface LabelData {
   department: Department | "";
   // Fabric composition printed on the label ("" = not read); logged only.
   composition?: string;
+  // RN / CA numbers printed on the label (as printed). Never searched; with no
+  // brand they are what allows a style-code search (Sharon 2026-12-12).
+  rn_ca?: string[];
 }
 
 export interface ItemRow {
@@ -183,7 +194,33 @@ export function labelFromItem(item: ItemRow): LabelData {
       (Array.isArray(raw.other_codes) ? raw.other_codes : []).flatMap((c: any) => [str(c?.label), str(c?.value)])
     ),
     composition: str(raw.composition),
+    rn_ca: rnCaFromRaw(raw),
   };
+}
+
+// RN / CA numbers from the saved label read: label-read v2 keeps them in
+// other_codes ({label: "RN", value: "52469"}), Tag Scan in extracted.rn_number
+// and extracted.ca_number.
+export function rnCaFromRaw(raw: any): string[] {
+  const out: string[] = [];
+  const add = (v: string) => {
+    const t = v.replace(/\s+/g, " ").trim();
+    if (t && !out.includes(t)) out.push(t);
+  };
+  const isRnCa = (s: string) => /^(RN|CA)\b/i.test(s.trim());
+  for (const c of Array.isArray(raw?.other_codes) ? raw.other_codes : []) {
+    const label = str(c?.label);
+    const value = str(c?.value);
+    if (!value) continue;
+    if (isRnCa(label)) add(`${label.toUpperCase().slice(0, 2)} ${value.replace(/^(RN|CA)\s*/i, "")}`);
+    else if (isRnCa(value)) add(value.toUpperCase());
+  }
+  const x = raw?.extracted && typeof raw.extracted === "object" ? raw.extracted : {};
+  for (const [k, prefix] of [["rn_number", "RN"], ["ca_number", "CA"]] as const) {
+    const v = str(x[k]);
+    if (v && !/^(n\/a|none|unknown|null)$/i.test(v)) add(isRnCa(v) ? v.toUpperCase() : `${prefix} ${v}`);
+  }
+  return out;
 }
 
 // ---------- brand / category source rules (Brief B section 4) ----------
@@ -236,11 +273,26 @@ export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChange
 // Brand the person set (brand_source 'user', "Unknown" included): a strong
 // match's different brand is returned as a suggestion only ("Found: X. Use
 // it?"); it is saved only when the person taps it. "" = no suggestion.
-export function brandSuggestion(item: ItemRow, cand: Candidate | null): string {
-  if (!cand || !STRONG.includes(cand.level) || item.brand_source !== "user") return "";
-  const found = realBrand(cand.brand).slice(0, 80);
+// Also (Sharon 2026-12-12) when the brand was only inferred from an Inditex
+// barcode (no brand on the label): the page's brand, or the Inditex shop the
+// page is on, is a suggestion and is never written.
+export function brandSuggestion(item: ItemRow, cand: Candidate | null, inferredInditex = false): string {
+  if (!cand || !STRONG.includes(cand.level)) return "";
+  if (item.brand_source !== "user" && !inferredInditex) return "";
+  const found = (realBrand(cand.brand) || (inferredInditex ? inditexBrandForUrl(cand.url) : "")).slice(0, 80);
   if (!found) return "";
   return found.toLowerCase() === realBrand(item.brand).toLowerCase() ? "" : found;
+}
+
+// Changes to write for the chosen candidate. Brand inferred via the Inditex
+// barcode is never written (it is returned as a suggestion instead).
+export function changesFor(item: ItemRow, cand: Candidate, inferredInditex: boolean): ItemChanges {
+  const out = sourceChanges(item, cand);
+  if (inferredInditex) {
+    delete out.brand;
+    delete out.brand_source;
+  }
+  return out;
 }
 
 // Rule 4 (Sharon 2026-11-30): in "choose", when every candidate states the
@@ -309,6 +361,20 @@ function hitText(h: SearchHit): string {
   return `${h.title}\n${h.description}`;
 }
 
+// Inditex (no brand) search results that may be read: strict model + fabric
+// match in the address, title or snippet. Site search: Inditex shops only.
+// Open-web fallback: any site not blocked; resale, Pinterest and Instagram
+// posts may give the picture (Sharon 2026-12-12; the brand is then only a
+// suggestion). Reels and Facebook stay excluded.
+export function inditexReadableHits(c: InditexCodes, hits: SearchHit[], fallback: boolean, seen: Set<string>): SearchHit[] {
+  return hits.filter((h) => {
+    if (isBlocked(h.url) || seen.has(normalizeUrl(h.url))) return false;
+    if (!fallback && !inditexBrandForUrl(h.url)) return false;
+    if (fallback && pictureNotAllowed(h.url) && !/(^|\.)instagram\.com$/.test(hostOf(h.url))) return false;
+    return inditexStrictMatch(c, h.url, hitText(h));
+  });
+}
+
 // The product code (not a supplier code) or the barcode is in the text.
 export function hasEvidence(label: LabelData, text: string): boolean {
   const code = productCode(label.style_code);
@@ -365,6 +431,8 @@ export function hasClothingWord(text: string): boolean {
 export function readableHit(label: LabelData, h: SearchHit, brandHint = ""): boolean {
   const text = hitText(h);
   if (isBlocked(h.url)) return false;
+  // No brand, Inditex barcode: only the Inditex group's own shops are read.
+  if (!brandHint && inditexCodes(label)) return !!inditexBrandForUrl(h.url);
   const brands = [label.brand, brandHint].filter(Boolean);
   const shop = isShoppingSite(h.url) || brands.some((b) => isBrandSite(h.url, b));
   if (!brands.length) return (hasEvidence(label, text) && hasClothingWord(text)) || shop;
@@ -566,6 +634,8 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
   let stageFound: Stage = "none";
   let search2Needed = false;
   let search2Found = false;
+  // Every search sent: query, results returned, credits the provider reported.
+  const searches: { stage: string; query: string; results: number; credits_reported: number | null }[] = [];
   let duplicates: DupMatch[] = [];
   let resultRow: Partial<LogRow> & { candidate: any } = { candidate: {} };
   let considered: Record<string, unknown>[] = [];
@@ -797,16 +867,61 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
 
         // ---- 3. search 1 (2 credits). Brand + code with 0 results: once
         //         more with the code alone, if a search and a page read still fit.
+        // ---- 3i. no brand + Inditex barcode (Sharon 2026-12-12): URL-form code
+        //         within the Inditex shop sites; if nothing passes the strict
+        //         model + fabric match (no result, or near-misses only), ONE
+        //         open-web fallback. At most 2 searches; no search 2.
+        const ix = inditexCodes(label);
+        if (ix && !quickExact() && q1) {
+          const plan: [string | null, boolean][] = [[q1, false], [inditexFallbackQuery(label), true]];
+          for (const [query, fallback] of plan) {
+            if (!query) continue;
+            if (fallback && budget.credits + CREDITS_SEARCH_10 + CREDITS_PAGE_READ > MAX_CREDITS_PER_ITEM) {
+              if (!budget.capHit) budget.capHit = "credits";
+              break;
+            }
+            tick();
+            const call = await searchWeb(query, budget);
+            if (!call) break;
+            const ok = inditexReadableHits(ix, call.value, fallback, seen);
+            searches.push({ stage: fallback ? "fallback" : "search1", query, results: call.value.length, credits_reported: call.reportedCredits ?? null });
+            logs.push({
+              decode_method: fallback ? "lookup:fallback" : "lookup:search1",
+              search_query: query,
+              candidate: {
+                results: call.value.length,
+                passed_strict: ok.length,
+                kept: ok.slice(0, 5).map((h) => h.url),
+                credits_reported: call.reportedCredits ?? null,
+              },
+              response_ms: call.ms,
+              cost_usd: call.costUsd,
+            });
+            const got = await readHits(pickDistinct(ok, 2, seen, readTitles), fallback ? "fallback" : "read");
+            // The page itself must pass the strict match too (near-miss pages
+            // are dropped, also from the timeout fallback list).
+            const pass = got.filter((p) => inditexStrictMatch(ix, p.page.finalUrl || p.page.url, p.page.markdown));
+            for (const p of got) {
+              if (pass.includes(p)) continue;
+              const i = readAll.indexOf(p);
+              if (i >= 0) readAll.splice(i, 1);
+            }
+            pages.push(...pass);
+            if (pass.length) break; // a strict match: no fallback
+          }
+        }
+
         let hits1: SearchHit[] = [];
-        if (!quickExact() && q1) {
+        if (!ix && !quickExact() && q1) {
           tick();
           const call = await searchWeb(q1, budget);
           if (call) {
             hits1 = rankHits(label, call.value, seen);
+            searches.push({ stage: "search1", query: q1, results: call.value.length, credits_reported: call.reportedCredits ?? null });
             logs.push({
               decode_method: "lookup:search1",
               search_query: q1,
-              candidate: { results: call.value.length, kept: hits1.slice(0, 5).map((h) => h.url) },
+              candidate: { results: call.value.length, kept: hits1.slice(0, 5).map((h) => h.url), credits_reported: call.reportedCredits ?? null },
               response_ms: call.ms,
               cost_usd: call.costUsd,
             });
@@ -820,10 +935,11 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
               const again = await searchWeb(retry, budget);
               if (again) {
                 hits1 = rankHits(label, again.value, seen);
+                searches.push({ stage: "search1_retry", query: retry, results: again.value.length, credits_reported: again.reportedCredits ?? null });
                 logs.push({
                   decode_method: "lookup:search1",
                   search_query: retry,
-                  candidate: { retry_of: q1, results: again.value.length, kept: hits1.slice(0, 5).map((h) => h.url) },
+                  candidate: { retry_of: q1, results: again.value.length, kept: hits1.slice(0, 5).map((h) => h.url), credits_reported: again.reportedCredits ?? null },
                   response_ms: again.ms,
                   cost_usd: again.costUsd,
                 });
@@ -854,7 +970,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
 
         // ---- 5. search 2 (only if no exact / other colour yet, and a search
         //         plus one page read still fit the budget)
-        if (!cands.some((c) => c.level === "exact" || c.level === "other_colour")) {
+        if (!ix && !cands.some((c) => c.level === "exact" || c.level === "other_colour")) {
           search2Needed = true;
           const hint = cands.filter((c) => STRONG.includes(c.level)).sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level])[0];
           const q2 = buildSearch2Query(label, { brand: hint?.brand, productName: hint?.name });
@@ -866,10 +982,11 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
               const call = await searchWeb(q2, budget);
               if (call) {
                 const hits2 = rankHits(label, call.value, seen);
+                searches.push({ stage: "search2", query: q2, results: call.value.length, credits_reported: call.reportedCredits ?? null });
                 logs.push({
                   decode_method: "lookup:search2",
                   search_query: q2,
-                  candidate: { results: call.value.length, kept: hits2.slice(0, 5).map((h) => h.url) },
+                  candidate: { results: call.value.length, kept: hits2.slice(0, 5).map((h) => h.url), credits_reported: call.reportedCredits ?? null },
                   response_ms: call.ms,
                   cost_usd: call.costUsd,
                 });
@@ -1058,13 +1175,15 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
       });
     }
 
+    // No brand on the label, Inditex barcode: brand is only ever suggested.
+    const inferredInditex = !!inditexCodes(label);
     const changes = single
       ? single.stage !== "dup" && single.stage !== "cache"
-        ? sourceChanges(item, single)
+        ? changesFor(item, single, inferredInditex)
         : {}
       : chooseChanges(item, chosen);
     // Never written here: the app shows it and saves it only on the person's tap.
-    const suggestedBrand = single ? brandSuggestion(item, single) : "";
+    const suggestedBrand = single ? brandSuggestion(item, single, inferredInditex) : "";
     const update: Record<string, unknown> = {
       match_level: level,
       match_confidence: CONFIDENCE[level],
@@ -1127,6 +1246,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
           credits_used: budget.credits,
           model_calls: budget.modelCalls,
           cap_hit: budget.capHit,
+          searches,
         },
       },
     };
