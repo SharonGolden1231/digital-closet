@@ -54,8 +54,10 @@ export function isDuplicate(a: DupFields, b: DupFields): boolean {
 
 const COLS = "id, brand, style_code, color_code, size, barcode, catalog_id, match_level";
 
-// `db` is a user-token Supabase client. Returns matching items (may be empty).
-export async function findDuplicates(db: any, item: DupFields): Promise<DupMatch[]> {
+// `db` is a user-token Supabase client (RLS) or, for the automatic lookup,
+// the service client: every query is also pinned to `userId`, so another
+// user's items are never seen either way. Returns matching items (may be empty).
+export async function findDuplicates(db: any, item: DupFields, userId: string): Promise<DupMatch[]> {
   const found = new Map<string, DupMatch>();
   const bc = validBarcode(item.barcode);
   if (bc) {
@@ -63,6 +65,7 @@ export async function findDuplicates(db: any, item: DupFields): Promise<DupMatch
       .from("closet_items")
       .select(COLS)
       .eq("barcode", bc)
+      .eq("user_id", userId)
       .is("deleted_at", null)
       .neq("id", item.id)
       .limit(20);
@@ -78,6 +81,7 @@ export async function findDuplicates(db: any, item: DupFields): Promise<DupMatch
       .select(COLS)
       .eq("style_code", t(item.style_code))
       .ilike("brand", brandPattern)
+      .eq("user_id", userId)
       .is("deleted_at", null)
       .neq("id", item.id)
       .limit(50);

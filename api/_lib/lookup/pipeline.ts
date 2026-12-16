@@ -10,6 +10,7 @@
 // the item 'searching' (nothing but the cost log written).
 
 import { CATEGORY_EMOJI, realBrand } from "../closet.js";
+import { brandCompareKey, normalizeBrand } from "../../../shared/brandNormalize.js";
 import {
   SOURCE_RANK,
   hostOf,
@@ -31,7 +32,7 @@ import {
   LookupTimeout,
   MAX_CREDITS_PER_ITEM,
 } from "./budget.js";
-import { findInCache, levelOfCatalogRow, upsertCatalog, type CatalogRow } from "./cache.js";
+import { catalogVerification, findInCache, levelOfCatalogRow, upsertCatalog, type CatalogRow } from "./cache.js";
 import { compareCandidates, mergeSame } from "./compare.js";
 import {
   buildDirectUrls,
@@ -179,7 +180,9 @@ export function labelFromItem(item: ItemRow): LabelData {
     .filter(Boolean);
   return {
     // "Unknown" is the app's placeholder for no brand: never search on it.
-    brand: realBrand(item.brand),
+    // Company names become the brand ("PULL & BEAR ESPAÑA S.A." → "Pull&Bear");
+    // the Inditex group name ("ITX") is no brand, so the Inditex route runs.
+    brand: normalizeBrand(realBrand(item.brand)).brand,
     style_code: str(item.style_code),
     color_code: str(item.color_code),
     barcode: validBarcode(item.barcode),
@@ -243,8 +246,9 @@ export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChange
   if (!cand || !STRONG.includes(cand.level)) return out;
   // A brand the person set (brand_source 'user', "Unknown" included) is never
   // overwritten: see brandSuggestion (Sharon 2026-12-12).
-  if (!realBrand(item.brand) && realBrand(cand.brand) && item.brand_source !== "user") {
-    out.brand = realBrand(cand.brand).slice(0, 80);
+  const pageBrand = normalizeBrand(realBrand(cand.brand)).brand;
+  if (!normalizeBrand(realBrand(item.brand)).brand && pageBrand && item.brand_source !== "user") {
+    out.brand = pageBrand.slice(0, 80);
     out.brand_source = "product_page";
   }
   const cat = cand.category;
@@ -280,9 +284,10 @@ export function sourceChanges(item: ItemRow, cand: Candidate | null): ItemChange
 export function brandSuggestion(item: ItemRow, cand: Candidate | null, inferredInditex = false): string {
   if (!cand || !STRONG.includes(cand.level)) return "";
   if (item.brand_source !== "user" && !inferredInditex) return "";
-  const found = (realBrand(cand.brand) || (inferredInditex ? inditexBrandForUrl(cand.url) : "")).slice(0, 80);
+  const found = (normalizeBrand(realBrand(cand.brand)).brand || (inferredInditex ? inditexBrandForUrl(cand.url) : "")).slice(0, 80);
   if (!found) return "";
-  return found.toLowerCase() === realBrand(item.brand).toLowerCase() ? "" : found;
+  // Compared normalized: "PULL & BEAR ESPAÑA S.A." typed = "Pull&Bear" found.
+  return brandCompareKey(found) === brandCompareKey(realBrand(item.brand)) ? "" : found;
 }
 
 // Changes to write for the chosen candidate. Brand inferred via the Inditex
@@ -328,7 +333,7 @@ export function reviewStatusFor(
 
 export interface LookupContext {
   admin: any; // service-key client
-  userDb: any; // user-token client (RLS)
+  userDb: any; // user-token client (RLS), or the service client for the automatic lookup (queries pinned to userId)
   client: any; // Anthropic client
   userId: string;
   item: ItemRow;
@@ -349,6 +354,7 @@ interface LogRow {
   confidence?: number | null;
   response_ms: number;
   cost_usd: number;
+  credits?: number; // Firecrawl credits of the whole lookup (lookup:result row only)
 }
 
 interface PageHit {
@@ -618,6 +624,83 @@ function candidateFromCatalog(row: CatalogRow, level: MatchLevel, stage: Stage):
   };
 }
 
+// ---------- suggestions (lookup_suggestions) ----------
+
+// Levels a picture may be accepted at (Sharon 2026-12-15). "similar" is not
+// offered at all.
+export const PICTURE_LEVELS: readonly MatchLevel[] = ["exact", "other_colour", "same_model"];
+
+export interface PictureSuggestion {
+  image_url: string;
+  source_url: string;
+  proof_url: string | null;
+  site: string;
+  match_level: "exact" | "other_colour" | "same_model";
+  catalog_id: string | null; // the shared catalog row it came from (removals are counted there)
+}
+
+const httpsUrl = (u: string) => /^https:\/\//i.test(u) && u.length <= 2000;
+
+// The chosen candidates that may become the item's picture.
+export function pictureSuggestionsFrom(chosen: Candidate[]): PictureSuggestion[] {
+  const out: PictureSuggestion[] = [];
+  const seen = new Set<string>();
+  for (const c of chosen) {
+    if (!PICTURE_LEVELS.includes(c.level)) continue;
+    if (!c.image_url || !httpsUrl(c.image_url) || !httpsUrl(c.url)) continue;
+    if (seen.has(c.image_url)) continue;
+    seen.add(c.image_url);
+    out.push({
+      image_url: c.image_url,
+      source_url: c.url,
+      proof_url: c.proof_url && httpsUrl(c.proof_url) ? c.proof_url : null,
+      site: (c.domain || "").slice(0, 120),
+      match_level: c.level as PictureSuggestion["match_level"],
+      catalog_id: c.catalog_id ?? null,
+    });
+  }
+  return out;
+}
+
+// Replaces the item's pending suggestions with this lookup's. Pictures or a
+// brand the person already accepted or removed are not offered again.
+export async function storeSuggestions(
+  admin: any,
+  userId: string,
+  itemId: string,
+  pictures: PictureSuggestion[],
+  brand: string
+): Promise<void> {
+  const { data: existing, error: readErr } = await admin
+    .from("lookup_suggestions")
+    .select("id, kind, value, image_url, status")
+    .eq("item_id", itemId)
+    .eq("user_id", userId);
+  if (readErr) throw new Error("read failed: " + readErr.message);
+  const decided = ((existing ?? []) as any[]).filter((r) => r.status !== "pending");
+  const decidedImages = new Set(decided.filter((r) => r.kind === "picture").map((r) => r.image_url));
+  const decidedBrands = new Set(decided.filter((r) => r.kind === "brand").map((r) => brandCompareKey(r.value)));
+
+  const { error: delErr } = await admin
+    .from("lookup_suggestions")
+    .delete()
+    .eq("item_id", itemId)
+    .eq("user_id", userId)
+    .eq("status", "pending");
+  if (delErr) throw new Error("clear failed: " + delErr.message);
+
+  const rows: Record<string, unknown>[] = pictures
+    .filter((p) => !decidedImages.has(p.image_url))
+    .map((p) => ({ item_id: itemId, user_id: userId, kind: "picture", ...p }));
+  const b = brand.trim().slice(0, 80);
+  if (b && !decidedBrands.has(brandCompareKey(b))) {
+    rows.push({ item_id: itemId, user_id: userId, kind: "brand", value: b });
+  }
+  if (!rows.length) return;
+  const { error: insErr } = await admin.from("lookup_suggestions").insert(rows);
+  if (insErr) throw new Error("insert failed: " + insErr.message);
+}
+
 const pub = (c: Candidate, pilot: boolean) => ({
   level: c.level,
   name: c.name || null,
@@ -685,7 +768,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
       color_code: item.color_code,
       size: item.size,
       barcode: item.barcode,
-    });
+    }, userId);
     let chosen: Candidate[] = [];
     if (duplicates.length) {
       logs.push({
@@ -717,12 +800,13 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
     if (!chosen.length && stageFound !== "skip") {
       tick();
       s = t0();
-      const row = await findInCache(admin, label);
-      if (row?.image_url) {
+      const hit = await findInCache(admin, label);
+      const row = hit?.row;
+      if (hit && row?.image_url) {
         const lc = await checkImageLink(row.image_url, Math.min(4_000, budget.msLeft()));
         linkChecks.push({ url: row.image_url, ok: lc.ok, status: lc.status });
         if (lc.ok) {
-          chosen = [candidateFromCatalog(row, await levelOfCatalogRow(admin, row.id), "cache")];
+          chosen = [candidateFromCatalog(row, hit.level, "cache")];
           stageFound = "cache";
           logs.push({ decode_method: "lookup:cache", candidate: { catalog_id: row.id }, response_ms: Date.now() - s, cost_usd: 0 });
         }
@@ -1174,8 +1258,11 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
     );
 
     let catalogId: string | null = single?.catalog_id ?? null;
-    // A page flagged type_differs_from_guess is not cached until the user accepts it.
-    if (single && !catalogId && STRONG.includes(single.level) && !single.type_differs_from_guess && label.style_code && (label.brand || single.brand)) {
+    // Only a strict match (exact, barcode or reference found on the page) is
+    // written to the shared catalog. A page flagged type_differs_from_guess
+    // is never cached.
+    const verifiedBy = single ? catalogVerification(single) : null;
+    if (single && !catalogId && verifiedBy && !single.type_differs_from_guess && label.style_code && (label.brand || single.brand)) {
       catalogId = await upsertCatalog(admin, {
         brand: label.brand || single.brand,
         style_code: label.style_code,
@@ -1187,7 +1274,9 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
         source_url: single.url,
         proof_url: single.proof_url || single.url,
         image_url: single.image_url,
+        verified_by: verifiedBy,
       });
+      if (catalogId) single.catalog_id = catalogId;
     }
 
     // No brand on the label, Inditex barcode: brand is only ever suggested.
@@ -1202,7 +1291,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
     // not be read (404, timeout); its title/snippet is a type hint only.
     const suggestedBrand =
       (single ? brandSuggestion(item, single, inferredInditex) : "") ||
-      (inferredInditex && ixShop && ixShop.brand.toLowerCase() !== realBrand(item.brand).toLowerCase() ? ixShop.brand : "");
+      (inferredInditex && ixShop && brandCompareKey(ixShop.brand) !== brandCompareKey(realBrand(item.brand)) ? ixShop.brand : "");
     const typeHint = inferredInditex && ixShop ? ixShop.type_hint : "";
     const update: Record<string, unknown> = {
       match_level: level,
@@ -1213,6 +1302,15 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
     if (catalogId) update.catalog_id = catalogId;
     const { error: upErr } = await admin.from("closet_items").update(update).eq("id", item.id).eq("user_id", userId);
     if (upErr) throw new Error("item update failed: " + upErr.message);
+
+    // Suggestions waiting for the person (pictures: exact / other colour /
+    // same model only; brand: "Found: X. Use it?"). A failure here never
+    // fails the lookup.
+    try {
+      await storeSuggestions(admin, userId, item.id, pictureSuggestionsFrom(chosen), suggestedBrand);
+    } catch (e: any) {
+      console.error("lookup suggestions not stored:", e?.message || e);
+    }
 
     resultRow = {
       candidate_catalog_id: catalogId,
@@ -1290,6 +1388,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
       confidence: resultRow.confidence ?? null,
       response_ms: budget.elapsedMs(),
       cost_usd: 0, // costs are on the step rows
+      credits: budget.credits,
       candidate: {
         ...resultRow.candidate,
         stage_found: stageFound,
@@ -1325,6 +1424,7 @@ export async function runLookup(ctx: LookupContext): Promise<LookupOutcome> {
       confidence: r.confidence ?? null,
       response_ms: Math.round(r.response_ms),
       cost_usd: Number(r.cost_usd.toFixed(6)),
+      credits: Math.max(0, Math.min(1000, Math.round(r.credits ?? 0))),
     }));
     const { error } = await admin.from("match_attempts").insert(rows);
     if (error) console.error("match_attempts lookup log failed:", error.message);

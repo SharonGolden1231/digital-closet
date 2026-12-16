@@ -1444,3 +1444,259 @@ test("(45) category_source per channel; a new Camera item ('guess') lets the loo
   // A type the person changed on the confirm screen is never replaced
   assert.deepEqual(sourceChanges(row({ category_source: categorySourceFor("camera", { userChanged: true }) }), cand({ level: "exact" })), {});
 });
+
+// ---------- feat/photo-link (Sharon 2026-12-15) ----------
+import { normalizeBrand, brandCompareKey } from "../../shared/brandNormalize.ts";
+import { autoLookupWanted, hasCode, parseSettings, picturesOn, pickRetries, utcDayStart, DEFAULT_SETTINGS, MAX_RETRIES_PER_LOAD, nextWaveRequest } from "../../api/_lib/lookup/auto.ts";
+import { pictureSuggestionsFrom, PICTURE_LEVELS } from "../../api/_lib/lookup/pipeline.ts";
+import { brandKey } from "../../api/_lib/lookup/brand-aliases.ts";
+
+test("(46) brand normalization: company / legal names become the brand", () => {
+  assert.deepEqual(normalizeBrand("PULL & BEAR ESPAÑA S.A."), { brand: "Pull&Bear", inditex: false, changed: true });
+  assert.equal(normalizeBrand("Pull & Bear España, S.A.").brand, "Pull&Bear");
+  assert.equal(normalizeBrand("PULL&BEAR").brand, "Pull&Bear");
+  assert.equal(normalizeBrand("ZARA ESPAÑA S.A.").brand, "Zara");
+  assert.equal(normalizeBrand("BERSHKA BSK ESPAÑA S.A.").brand, "Bershka");
+  assert.equal(normalizeBrand("Stradivarius España S.A.").brand, "Stradivarius");
+  assert.equal(normalizeBrand("MASSIMO DUTTI S.A.").brand, "Massimo Dutti");
+  assert.equal(normalizeBrand("OYSHO ESPAÑA S.A.").brand, "Oysho");
+  assert.equal(normalizeBrand("PUNTO FA, S.L.").brand, "Mango");
+  assert.equal(normalizeBrand("H & M Hennes & Mauritz AB").brand, "H&M");
+  // "S. A." written with a space
+  assert.equal(normalizeBrand("PULL & BEAR S. A.").brand, "Pull&Bear");
+  // Unknown company: legal words removed, own spelling kept
+  assert.equal(normalizeBrand("Reiss Limited").brand, "Reiss");
+  assert.equal(normalizeBrand("Aritzia LP").brand, "Aritzia LP"); // unknown form left as is
+  assert.equal(normalizeBrand("Tommy Hilfiger Europe B.V.").brand, "Tommy Hilfiger");
+});
+
+test("(47) brand normalization: Inditex group name is no brand; plain brands and placeholders unchanged", () => {
+  for (const g of ["ITX", "itx", "Inditex", "INDUSTRIA DE DISEÑO TEXTIL, S.A.", "Industria de Diseno Textil SA", "ITX MERKEN B.V.", "ITX Merken BV"]) {
+    assert.deepEqual(normalizeBrand(g), { brand: "", inditex: true, changed: true }, g);
+  }
+  assert.deepEqual(normalizeBrand("Vince"), { brand: "Vince", inditex: false, changed: false });
+  assert.deepEqual(normalizeBrand("  Vince  "), { brand: "Vince", inditex: false, changed: false });
+  assert.deepEqual(normalizeBrand("& Other Stories"), { brand: "& Other Stories", inditex: false, changed: false });
+  assert.deepEqual(normalizeBrand("A|X Armani Exchange"), { brand: "A|X Armani Exchange", inditex: false, changed: false });
+  for (const p of ["", "Unknown", "unknown", "N/A", null, undefined]) {
+    assert.deepEqual(normalizeBrand(p as any), { brand: "", inditex: false, changed: false });
+  }
+  // A single word is never removed, even when it is also a legal word
+  assert.equal(normalizeBrand("Co").brand, "Co");
+});
+
+test("(48) user-typed brand is compared normalized (stored as typed)", () => {
+  assert.equal(brandCompareKey("PULL & BEAR ESPAÑA S.A."), "pullbear");
+  assert.equal(brandCompareKey("pull&bear"), "pullbear");
+  assert.equal(brandCompareKey("ITX"), "");
+  assert.equal(brandKey("PULL & BEAR ESPAÑA S.A."), brandKey("Pull&Bear"));
+  assert.ok(brandsAgree("PULL & BEAR ESPAÑA S.A.", "Pull&Bear", "https://www.ebay.com/itm/1"));
+  // labelFromItem searches the normalized brand; ITX → no brand (Inditex route)
+  assert.equal(labelFromItem(row({ brand: "PULL & BEAR ESPAÑA S.A." })).brand, "Pull&Bear");
+  assert.equal(labelFromItem(row({ brand: "ITX" })).brand, "");
+  // A typed company name with the same brand found: no "Found: X. Use it?"
+  const typed = row({ brand: "PULL & BEAR ESPAÑA S.A.", brand_source: "user" });
+  assert.equal(brandSuggestion(typed, cand({ level: "exact", brand: "Pull&Bear" })), "");
+  assert.equal(brandSuggestion(typed, cand({ level: "exact", brand: "Bershka" })), "Bershka");
+});
+
+test("(49) automatic lookup: needs a code; pictures off → only missing brand or guessed category", () => {
+  const code = { style_code: "4239/311", barcode: null };
+  assert.equal(hasCode({ style_code: " ", barcode: "123" }), false);
+  assert.equal(hasCode({ style_code: null, barcode: "06688555716023" }), true);
+  assert.equal(autoLookupWanted({ ...code, brand: "Unknown", category_source: "label" }, true), true);
+  assert.equal(autoLookupWanted({ ...code, brand: "Zara", category_source: "label" }, true), true);
+  assert.equal(autoLookupWanted({ style_code: null, barcode: null, brand: "", category_source: "guess" }, true), false);
+  // pictures off
+  assert.equal(autoLookupWanted({ ...code, brand: "Zara", category_source: "label" }, false), false);
+  assert.equal(autoLookupWanted({ ...code, brand: "Zara", category_source: "user" }, false), false);
+  assert.equal(autoLookupWanted({ ...code, brand: "Zara", category_source: "guess" }, false), true);
+  assert.equal(autoLookupWanted({ ...code, brand: "Unknown", category_source: "label" }, false), true);
+  assert.equal(autoLookupWanted({ ...code, brand: "", category_source: "label" }, false), true);
+  assert.equal(autoLookupWanted({ ...code, brand: "ITX", category_source: "label" }, false), true);
+});
+
+test("(50) settings: jsonb values, defaults, pictures per mode", () => {
+  assert.deepEqual(DEFAULT_SETTINGS, { webImages: "off", userDaily: 30, globalDailyCredits: 1000 });
+  assert.deepEqual(parseSettings([]), DEFAULT_SETTINGS);
+  assert.deepEqual(
+    parseSettings([{ key: "web_images", value: "pilot" }, { key: "lookup_user_daily", value: 12 }, { key: "lookup_global_daily_credits", value: "500" }]),
+    { webImages: "pilot", userDaily: 12, globalDailyCredits: 500 }
+  );
+  assert.equal(parseSettings([{ key: "web_images", value: "yes" }]).webImages, "off");
+  assert.equal(parseSettings([{ key: "lookup_user_daily", value: -1 }]).userDaily, 30);
+  assert.equal(picturesOn("off", true), false);
+  assert.equal(picturesOn("pilot", false), false);
+  assert.equal(picturesOn("pilot", true), true);
+  assert.equal(picturesOn("all", false), true);
+});
+
+test("(51) safety net on load: stuck, never ran, deferred before today; at most 3", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const base = { style_code: "4239/311", barcode: null };
+  const rows = [
+    { id: "stuck", ...base, review_status: "searching", created_at: ago(3_600_000), updated_at: ago(5 * 60_000) },
+    { id: "fresh-search", ...base, review_status: "searching", created_at: ago(60_000), updated_at: ago(30_000) },
+    { id: "never", ...base, review_status: null, created_at: ago(10 * 60_000), updated_at: ago(10 * 60_000) },
+    { id: "just-saved", ...base, review_status: null, created_at: ago(30_000), updated_at: ago(30_000) },
+    { id: "old-never", ...base, review_status: null, created_at: ago(2 * 86_400_000), updated_at: ago(2 * 86_400_000) },
+    { id: "deferred-yesterday", ...base, review_status: "deferred", created_at: ago(86_400_000), updated_at: "2026-12-14T23:00:00Z" },
+    { id: "deferred-today", ...base, review_status: "deferred", created_at: ago(3_600_000), updated_at: "2026-12-15T01:00:00Z" },
+    { id: "no-code", style_code: null, barcode: null, review_status: null, created_at: ago(10 * 60_000), updated_at: ago(10 * 60_000) },
+    { id: "ready", ...base, review_status: "ready", created_at: ago(10 * 60_000), updated_at: ago(10 * 60_000) },
+  ];
+  assert.deepEqual(pickRetries(rows, now), ["stuck", "never", "deferred-yesterday"]);
+  const many = Array.from({ length: 6 }, (_, i) => ({ ...rows[0], id: "s" + i }));
+  assert.equal(pickRetries(many, now).length, MAX_RETRIES_PER_LOAD);
+  assert.equal(utcDayStart(new Date(now)), "2026-12-15T00:00:00.000Z");
+});
+
+test("(52) picture suggestions: exact / other colour / same model only; https; no duplicates", () => {
+  assert.deepEqual([...PICTURE_LEVELS], ["exact", "other_colour", "same_model"]);
+  const out = pictureSuggestionsFrom([
+    cand({ level: "exact", image_url: "https://img.example/a.jpg", url: "https://www.zara.com/p1", domain: "zara.com" }),
+    cand({ level: "other_colour", image_url: "https://img.example/b.jpg", url: "https://www.zara.com/p2", domain: "zara.com", proof_url: "https://www.ebay.com/itm/9" }),
+    cand({ level: "same_model", image_url: "https://img.example/c.jpg", url: "https://www.reiss.com/p/1" }),
+    cand({ level: "similar", image_url: "https://img.example/d.jpg" }), // never offered
+    cand({ level: "none", image_url: "https://img.example/e.jpg" }),
+    cand({ level: "exact", image_url: "" }), // no picture
+    cand({ level: "exact", image_url: "http://img.example/f.jpg" }), // not https
+    cand({ level: "exact", image_url: "https://img.example/a.jpg", url: "https://www.ebay.com/itm/2" }), // same picture twice
+  ]);
+  assert.deepEqual(out.map((p) => [p.match_level, p.image_url]), [
+    ["exact", "https://img.example/a.jpg"],
+    ["other_colour", "https://img.example/b.jpg"],
+    ["same_model", "https://img.example/c.jpg"],
+  ]);
+  assert.equal(out[1].proof_url, "https://www.ebay.com/itm/9");
+  assert.equal(out[0].proof_url, null);
+  assert.equal(out[0].site, "zara.com");
+});
+
+test("(53) next deferred wave: secret only to this deployment's own address; bypass header when set", () => {
+  const env = { VERCEL_URL: "digital-closet-abc123.vercel.app", VERCEL_BRANCH_URL: "digital-closet-git-feat-x.vercel.app", VERCEL_PROJECT_PRODUCTION_URL: "closet.example.com" };
+  const own = nextWaveRequest(2, "closet.example.com", "s".repeat(20), env)!;
+  assert.equal(own.url, "https://closet.example.com/api/lookup-deferred?depth=2");
+  assert.equal(own.headers.authorization, "Bearer " + "s".repeat(20));
+  assert.equal(own.headers["x-vercel-protection-bypass"], undefined);
+  // A forged host header never receives the secret.
+  assert.equal(nextWaveRequest(1, "evil.example.net", "s".repeat(20), env)!.url, "https://digital-closet-abc123.vercel.app/api/lookup-deferred?depth=1");
+  assert.equal(nextWaveRequest(1, "closet.example.com.evil.net", "s".repeat(20), env)!.url.startsWith("https://digital-closet-abc123.vercel.app/"), true);
+  // Not on Vercel: nowhere to send it.
+  assert.equal(nextWaveRequest(1, "localhost:3000", "s".repeat(20), {}), null);
+  const withBypass = nextWaveRequest(1, "", "s".repeat(20), { ...env, VERCEL_AUTOMATION_BYPASS_SECRET: "b".repeat(32) })!;
+  assert.equal(withBypass.headers["x-vercel-protection-bypass"], "b".repeat(32));
+});
+
+test("(54) /api/lookup-deferred: 401 without or with a wrong CRON_SECRET, 500 when not configured, POST-only otherwise", async () => {
+  const { default: handler } = await import("../../api/lookup-item.ts");
+  const call = async (headers: Record<string, string>, method = "GET", query: any = { op: "deferred" }) => {
+    let status = 0;
+    let body: any = null;
+    const res: any = { status(s: number) { status = s; return res; }, json(b: any) { body = b; return res; } };
+    await handler({ method, query, headers, body: {} }, res);
+    return { status, body };
+  };
+  const saved = { cron: process.env.CRON_SECRET, url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  delete process.env.SUPABASE_URL;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    delete process.env.CRON_SECRET;
+    assert.equal((await call({ authorization: "Bearer anything-at-all-123" })).status, 500);
+    process.env.CRON_SECRET = "unit-test-cron-secret-0123456789";
+    assert.equal((await call({})).status, 401);
+    assert.equal((await call({ authorization: "Bearer wrong-secret-wrong-secret-00" })).status, 401);
+    assert.equal((await call({ authorization: "unit-test-cron-secret-0123456789" })).status, 401); // no "Bearer "
+    assert.equal((await call({ authorization: "Bearer unit-test-cron-secret-012345678" })).status, 401); // one char short
+    // Right secret gets past the check (then stops: no database settings in this test).
+    assert.equal((await call({ authorization: "Bearer unit-test-cron-secret-0123456789" })).status, 500);
+    assert.equal((await call({}, "GET", {})).status, 405);
+  } finally {
+    for (const [k, v] of [["CRON_SECRET", saved.cron], ["SUPABASE_URL", saved.url], ["SUPABASE_SERVICE_ROLE_KEY", saved.key]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
+
+import { pickCatalogRow, catalogVerification, type CatalogRow } from "../../api/_lib/lookup/cache.ts";
+
+const catRow = (over: Partial<CatalogRow> = {}): CatalogRow => ({
+  id: "cat-a", brand: "Pull&Bear", style_code: "7684/359", color_code: "427", color_name: null, barcode: "07684359427386",
+  name: "Jacket", source: "pullandbear.com", source_url: "https://www.pullandbear.com/p/1", proof_url: null,
+  image_url: "https://static.pullandbear.net/a.jpg", retrieved_at: null, verified_by: "reference", ...over,
+});
+
+test("(55) shared catalog: verified rows only, normalized brand, colour rules", () => {
+  const l = label({ brand: "PULL & BEAR ESPAÑA S.A.", style_code: "7684/359", color_code: "427" });
+  assert.deepEqual(pickCatalogRow([catRow()], l), { row: catRow(), level: "exact" });
+  assert.equal(pickCatalogRow([catRow({ verified_by: null })], l), null); // rows from before: never served
+  assert.equal(pickCatalogRow([catRow({ color_code: "800" })], l), null); // other colour: not a hit
+  assert.equal(pickCatalogRow([catRow({ brand: "Zara" })], l), null);
+  assert.equal(pickCatalogRow([catRow({ image_url: null })], l), null);
+  const noCode = label({ brand: "Pull&Bear", style_code: "7684/359", colors: ["Navy"] });
+  assert.equal(pickCatalogRow([catRow({ color_code: null, color_name: "navy" })], noCode)?.level, "same_model"); // colour name only
+  assert.equal(pickCatalogRow([catRow({ color_code: null, color_name: null })], noCode)?.level, "same_model");
+  // Only a strict match may be written: exact with the barcode or reference on the page.
+  assert.equal(catalogVerification({ level: "exact", evidence: "barcode" }), "barcode");
+  assert.equal(catalogVerification({ level: "exact", evidence: "reference" }), "reference");
+  for (const level of ["other_colour", "same_model", "similar", "none"] as const) {
+    assert.equal(catalogVerification({ level, evidence: "reference" }), null);
+  }
+  assert.equal(catalogVerification({ level: "exact", evidence: "redirect" }), null);
+});
+
+test("(56) runLookup: a catalog hit is used before any search and costs 0 credits; the suggestion carries the catalog row", async () => {
+  const log = { inserts: [] as any[], updates: [] as any[] };
+  const catalogDb = () => {
+    const builder = (table: string): any => {
+      let mode: "list" | "one" | "single" = "list";
+      const b: any = new Proxy({}, {
+        get(_t, prop) {
+          if (prop === "then") {
+            const data = table === "product_catalog" ? (mode === "list" ? [catRow()] : catRow()) : mode === "single" ? { id: "x" } : mode === "one" ? null : [];
+            return (res: any) => res({ data, error: null, count: 0 });
+          }
+          return (...args: any[]) => {
+            if (prop === "maybeSingle") mode = "one";
+            if (prop === "single") mode = "single";
+            if (prop === "insert") log.inserts.push({ table, rows: args[0] });
+            if (prop === "update") log.updates.push({ table, row: args[0] });
+            return b;
+          };
+        },
+      });
+      return b;
+    };
+    return { from: builder };
+  };
+  let paid = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    if (/firecrawl|\/v2\/(search|scrape)/.test(String(input))) paid++;
+    return new Response(null, { status: 200, headers: { "content-type": "image/jpeg" } });
+  }) as any;
+  let models = 0;
+  const client = { messages: { create: async () => { models++; throw new Error("no model call expected"); } } };
+  try {
+    const item: ItemRow = {
+      id: "item-b", user_id: "b", brand: "PULL & BEAR ESPAÑA S.A.", brand_source: "label", category: "Outerwear", subcategory: "Jacket",
+      category_source: "label", style_code: "7684/359", color_code: "427", barcode: null, size: "M", color_names: ["Navy"],
+      raw_model_output: {}, display_image_source: "emoji",
+    };
+    await runLookup({ admin: catalogDb(), userDb: catalogDb(), client, userId: "b", item, pilot: true, now: () => 0 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(paid, 0);
+  assert.equal(models, 0);
+  const result = log.inserts.find((i) => i.table === "match_attempts")?.rows.find((r: any) => r.decode_method === "lookup:result");
+  assert.equal(result.credits, 0);
+  assert.equal(result.candidate.level, "exact");
+  assert.equal(log.inserts.some((i) => i.table === "product_catalog"), false); // a hit is never written back
+  const sugg = log.inserts.find((i) => i.table === "lookup_suggestions")?.rows ?? [];
+  assert.equal(sugg.length, 1);
+  assert.equal(sugg[0].catalog_id, "cat-a");
+  assert.equal(sugg[0].match_level, "exact");
+  assert.equal(sugg[0].user_id, "b");
+});

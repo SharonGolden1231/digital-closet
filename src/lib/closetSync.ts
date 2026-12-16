@@ -1,6 +1,6 @@
 import { supabase } from "./supabase";
 import { authFetch } from "./authFetch";
-import type { ClosetItem } from "../types";
+import type { ClosetItem, LookupSuggestion, WebPicture } from "../types";
 import { realBrand } from "./brand";
 
 // Extra information a channel passes along when it adds an item.
@@ -191,6 +191,12 @@ export async function saveItem(item: ClosetItem, meta: AddMeta): Promise<void> {
       material: item.material,
       channel: channelOf(item),
       category_source: item.category_source ?? null,
+      // Label codes and brand source (Tag Scan only; the server ignores them
+      // for other channels). An item with a code is looked up after saving.
+      style_code: item.style_code ?? null,
+      color_code: item.color_code ?? null,
+      barcode: item.barcode ?? null,
+      brand_source: item.brand_source ?? null,
       images,
       raw: meta.raw ?? null,
       ...sizePayload(item),
@@ -244,10 +250,17 @@ export async function loadCloset(): Promise<{ items: ClosetItem[] }> {
       material: r.material ?? "",
       source_signals: signalsOf(r.ingestion_channel),
       badge: badgeOf(r.ingestion_channel, r.brand),
-      imageUrl: r.thumbUrl ?? undefined,
+      // An accepted web picture (sent only while web pictures are on) is
+      // shown instead of the item's own photo; the own photo is kept.
+      imageUrl: (r.display_image_source === "web_catalog" && r.webPicture?.image_url) || r.thumbUrl || undefined,
+      ownImageUrl: r.thumbUrl ?? undefined,
       addedAt: r.created_at,
       style_code: r.style_code ?? null,
+      color_code: r.color_code ?? null,
       barcode: r.barcode ?? null,
+      review_status: r.review_status ?? null,
+      webPicture: r.display_image_source === "web_catalog" && r.webPicture ? (r.webPicture as WebPicture) : null,
+      suggestions: Array.isArray(r.suggestions) ? (r.suggestions as LookupSuggestion[]) : [],
       ...sizeFieldsOf(r),
     } as ClosetItem;
   });
@@ -398,6 +411,25 @@ export async function findThisItem(
     // never saved by the server, offered as "Found: X. Use it?".
     brandSuggestion: realBrand(typeof body?.brand_suggestion === "string" ? body.brand_suggestion : ""),
   };
+}
+
+// Accepts a picture suggestion as the item's picture. The database function
+// checks that the item is this user's and that web pictures are on.
+export async function acceptPictureSuggestion(suggestionId: string): Promise<void> {
+  const { error } = await supabase.rpc("accept_picture_suggestion", { p_suggestion_id: suggestionId });
+  if (error) throw new Error(suggestionError(error.message, "Couldn't use this picture. Please try again."));
+}
+
+// Removes a suggestion (a picture, also the item's current picture, or a brand).
+export async function removeSuggestion(suggestionId: string): Promise<void> {
+  const { error } = await supabase.rpc("remove_suggestion", { p_suggestion_id: suggestionId });
+  if (error) throw new Error(suggestionError(error.message, "Couldn't remove this suggestion. Please try again."));
+}
+
+function suggestionError(message: string, fallback: string): string {
+  if (/web_pictures_off/.test(message)) return "Web pictures are turned off.";
+  if (/suggestion_not_found/.test(message)) return "This suggestion no longer exists. Please refresh the page.";
+  return fallback;
 }
 
 // Soft-removes an item (kept for a purge job, hidden from the closet).

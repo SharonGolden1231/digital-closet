@@ -1,13 +1,17 @@
 // Shared reference → picture cache (Brief B section 2 step 1 and section 3),
 // no cost. product_catalog is server-only (service key).
-// Lookup order: barcode, then lower(brand) + style_code + color_code, then
-// lower(brand) + style_code + color_name when the label has no colour code.
-// product_catalog has no match-level column, so the level of a cached row is
-// taken from the latest 'lookup:result' log row that pointed to it
-// (same_model when none is found).
+// Lookup order: barcode, then brand + style_code + color_code, then brand +
+// style_code + color_name when the label has no colour code. Brands are
+// compared in normalized form ("PULL & BEAR" = "Pull&Bear").
+// Only verified rows are written and served (verified_by: the barcode or the
+// reference was found on the source page, an exact match). A cache hit is an
+// exact match only by barcode or colour code; found by colour name alone, or
+// a row without any colour, it is served as same model. Checked before any search; a hit costs no credit.
+// product_catalog holds no user id and no user photo (server only).
 
 import type { MatchLevel } from "./pipeline.js";
 import type { LabelData } from "./pipeline.js";
+import { brandCompareKey } from "../../../shared/brandNormalize.js";
 
 export interface CatalogRow {
   id: string;
@@ -22,9 +26,10 @@ export interface CatalogRow {
   proof_url: string | null;
   image_url: string | null;
   retrieved_at: string | null;
+  verified_by?: string | null;
 }
 
-const COLS = "id, brand, style_code, color_code, color_name, barcode, name, source, source_url, proof_url, image_url, retrieved_at";
+const COLS = "id, brand, style_code, color_code, color_name, barcode, name, source, source_url, proof_url, image_url, retrieved_at, verified_by";
 const LEVELS: MatchLevel[] = ["exact", "other_colour", "same_model", "similar", "none"];
 
 const likeExact = (v: string) => v.replace(/[\\%_]/g, (c) => "\\" + c);
@@ -47,26 +52,58 @@ export async function levelOfCatalogRow(admin: any, catalogId: string): Promise<
   return LEVELS.includes(level) && level !== "none" && level !== "similar" ? level : "same_model";
 }
 
-export async function findInCache(admin: any, label: LabelData): Promise<CatalogRow | null> {
+export interface CacheHit {
+  row: CatalogRow;
+  level: MatchLevel;
+}
+
+// Picks the row for this label from rows of the same style code (pure).
+export function pickCatalogRow(rows: CatalogRow[], label: LabelData): CacheHit | null {
+  const key = brandCompareKey(label.brand);
+  if (!key || !label.style_code) return null;
+  const same = rows.filter(
+    (r) => r.verified_by && r.image_url && r.style_code === label.style_code && brandCompareKey(r.brand) === key
+  );
+  const lc = (v: string | null | undefined) => String(v ?? "").trim().toLowerCase();
+  if (label.color_code) {
+    const row = same.find((r) => r.color_code === label.color_code);
+    return row ? { row, level: "exact" } : null;
+  }
+  const colour = lc(label.colors[0]);
+  if (colour) {
+    // Found only by colour name (no colour code, no barcode): same model.
+    const row = same.find((r) => !r.color_code && lc(r.color_name) === colour);
+    if (row) return { row, level: "same_model" };
+  }
+  const row = same.find((r) => !r.color_code && !r.color_name);
+  return row ? { row, level: "same_model" } : null;
+}
+
+export async function findInCache(admin: any, label: LabelData): Promise<CacheHit | null> {
   if (label.barcode) {
-    const row = await first(admin.from("product_catalog").select(COLS).eq("barcode", label.barcode).not("image_url", "is", null));
-    if (row) return row;
+    const row = await first(
+      admin.from("product_catalog").select(COLS).eq("barcode", label.barcode).not("image_url", "is", null).not("verified_by", "is", null)
+    );
+    if (row) return { row, level: "exact" };
   }
   if (!label.brand || !label.style_code) return null;
-  const base = () =>
-    admin
-      .from("product_catalog")
-      .select(COLS)
-      .ilike("brand", likeExact(label.brand))
-      .eq("style_code", label.style_code)
-      .not("image_url", "is", null);
-  if (label.color_code) return first(base().eq("color_code", label.color_code));
-  const colour = label.colors[0];
-  if (colour) {
-    const row = await first(base().is("color_code", null).ilike("color_name", likeExact(colour)));
-    if (row) return row;
-  }
-  return first(base().is("color_code", null).is("color_name", null));
+  const { data, error } = await admin
+    .from("product_catalog")
+    .select(COLS)
+    .eq("style_code", label.style_code)
+    .not("image_url", "is", null)
+    .not("verified_by", "is", null)
+    .limit(50);
+  if (error) throw new Error("catalog lookup failed: " + error.message);
+  return pickCatalogRow((data ?? []) as CatalogRow[], label);
+}
+
+// Only a strict match goes into the shared catalog: an exact match whose
+// barcode or reference was found on the page. Other colour, same model and
+// similar never do, and a person accepting a suggestion never writes it.
+export function catalogVerification(c: { level: MatchLevel; evidence: string }): "barcode" | "reference" | null {
+  if (c.level !== "exact") return null;
+  return c.evidence === "barcode" || c.evidence === "reference" ? c.evidence : null;
 }
 
 export interface CatalogWrite {
@@ -80,6 +117,7 @@ export interface CatalogWrite {
   source_url: string;
   proof_url: string | null;
   image_url: string;
+  verified_by: "barcode" | "reference";
 }
 
 // Insert or update by the catalog identity (lower(brand), style_code,
@@ -89,13 +127,14 @@ export interface CatalogWrite {
 export async function upsertCatalog(admin: any, w: CatalogWrite): Promise<string | null> {
   const row = { ...w, image_licensed: false, retrieved_at: new Date().toISOString() };
   const findExisting = async (): Promise<string | null> => {
-    let q = admin.from("product_catalog").select("id").ilike("brand", likeExact(w.brand));
+    let q = admin.from("product_catalog").select("id, brand");
     q = w.style_code ? q.eq("style_code", w.style_code) : q.is("style_code", null);
     q = w.color_code ? q.eq("color_code", w.color_code) : q.is("color_code", null);
     q = w.color_name ? q.ilike("color_name", likeExact(w.color_name)) : q.is("color_name", null);
-    const { data, error } = await q.limit(1);
+    const { data, error } = await q.limit(50);
     if (error) throw new Error("catalog lookup failed: " + error.message);
-    return data?.[0]?.id ?? null;
+    const key = brandCompareKey(w.brand);
+    return ((data ?? []) as { id: string; brand: string }[]).find((r) => brandCompareKey(r.brand) === key)?.id ?? null;
   };
   const update = async (id: string) => {
     const { error } = await admin.from("product_catalog").update(row).eq("id", id);

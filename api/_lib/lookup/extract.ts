@@ -10,6 +10,7 @@ import { CATEGORY_EMOJI } from "../closet.js";
 import { parseModelJson, responseText } from "../label-prompt.js";
 import { brandKey, isBlocked, isBrandSite, isLtkPost, listingFromUrl } from "./blocked.js";
 import { aliasMatch, brandKeys } from "./brand-aliases.js";
+import { brandLetters } from "../../../shared/brandNormalize.js";
 import { Budget, LOOKUP_MODEL } from "./budget.js";
 import type { LabelData, MatchLevel } from "./pipeline.js";
 import type { PageRead } from "./search.js";
@@ -585,7 +586,8 @@ export function brandsAgree(labelBrand: string, pageBrand: string, url: string):
 // The brand (or one of its aliases) is named in a text. Short alias keys
 // ("ax") are ignored: they would match inside other words.
 export function brandNamedIn(brand: string, text: string): boolean {
-  const t = brandKey(text);
+  // The text is reduced to letters only (not normalized as a brand name).
+  const t = brandLetters(text);
   return brandKeys(brand).some((k, i) => (i === 0 ? k.length >= 2 : k.length >= 4) && t.includes(k));
 }
 

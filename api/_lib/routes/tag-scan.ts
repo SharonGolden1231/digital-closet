@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { requireUser, validImage } from "../gate.js";
+import { normalizeBrand } from "../../../shared/brandNormalize.js";
 import {
   CLASSIFICATION_RULES,
   JSON_ONLY,
@@ -160,6 +161,18 @@ export default async function handler(req: any, res: any) {
     // becomes "care_only" with identified:false; the garment classification
     // (always a guess here) and any RN/CA number read are still returned so
     // the app can offer "Save without brand". No lookup is started.
+    // Brand normalization (shared/brandNormalize.ts): a company name becomes
+    // the brand ("PULL & BEAR ESPAÑA S.A." → "Pull&Bear"); the Inditex group
+    // name ("ITX") is no brand. What was printed is kept in brand_as_printed.
+    if (parsed.extracted && typeof parsed.extracted === "object" && typeof parsed.extracted.brand === "string") {
+      const nb = normalizeBrand(parsed.extracted.brand);
+      if (nb.changed) {
+        parsed.extracted.brand_as_printed = parsed.extracted.brand.slice(0, 120);
+        parsed.extracted.brand = nb.brand;
+      }
+      if (nb.inditex) parsed.extracted.brand_group_inditex = true;
+    }
+
     if (parsed.status === "success" || parsed.status === "partial") {
       const x = parsed.extracted && typeof parsed.extracted === "object" ? parsed.extracted : {};
       const filled = (v: unknown) => {

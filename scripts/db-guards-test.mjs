@@ -12,6 +12,7 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createClient } from '@supabase/supabase-js';
 
 const DEV_REF = 'bkjcipqkmohpjezkybvh';
@@ -142,12 +143,127 @@ try {
       admin.from('closet_items').insert({ ...base, display_image_source: 'user_original', [col]: 'Label' }), /check constraint/i);
   }
 
+  console.log('\n--- 2c. Photo link (20261215120000_photo_link) ---');
+  const tagItem = await accepts('tag item for suggestions',
+    admin.from('closet_items').insert({ ...base, ingestion_channel: 'tag', display_image_source: 'emoji', emoji: 'x', category: 'Top', color_hex: '#112233', is_complete: false, style_code: '4239/311' }).select().single());
+  const tagId = tagItem?.id;
+  const pic = { item_id: tagId, user_id: A, kind: 'picture', image_url: 'https://img.example.com/a.jpg', source_url: 'https://www.example.com/p/1', site: 'example.com' };
+  const sugOk = await accepts('picture suggestion accepted (same_model, https)',
+    admin.from('lookup_suggestions').insert({ ...pic, match_level: 'same_model' }).select().single());
+  await accepts('picture suggestion accepted (other_colour)', admin.from('lookup_suggestions').insert({ ...pic, match_level: 'other_colour' }));
+  await accepts('picture suggestion accepted (exact)', admin.from('lookup_suggestions').insert({ ...pic, match_level: 'exact' }));
+  await rejects("a 'similar' picture cannot be stored as a suggestion",
+    admin.from('lookup_suggestions').insert({ ...pic, match_level: 'similar' }), /check constraint/i);
+  await rejects('a picture suggestion needs a match level',
+    admin.from('lookup_suggestions').insert({ ...pic }), /check constraint/i);
+  await rejects('a picture suggestion needs its source link',
+    admin.from('lookup_suggestions').insert({ ...pic, source_url: null, match_level: 'exact' }), /check constraint/i);
+  await rejects('picture links must be https',
+    admin.from('lookup_suggestions').insert({ ...pic, image_url: 'http://img.example.com/a.jpg', match_level: 'exact' }), /check constraint/i);
+  await rejects('unknown suggestion kind refused',
+    admin.from('lookup_suggestions').insert({ item_id: tagId, user_id: A, kind: 'type', value: 'Dress' }), /check constraint/i);
+  await rejects('unknown suggestion status refused',
+    admin.from('lookup_suggestions').insert({ ...pic, match_level: 'exact', status: 'auto_accepted' }), /check constraint/i);
+  await rejects('a brand suggestion needs a value and no picture',
+    admin.from('lookup_suggestions').insert({ item_id: tagId, user_id: A, kind: 'brand', image_url: 'https://img.example.com/a.jpg' }), /check constraint/i);
+  await accepts('brand suggestion accepted', admin.from('lookup_suggestions').insert({ item_id: tagId, user_id: A, kind: 'brand', value: 'Pull&Bear' }));
+  await rejects("a suggestion cannot belong to someone other than the item's owner",
+    admin.from('lookup_suggestions').insert({ ...pic, user_id: B, match_level: 'exact' }));
+  await rejects('web picture refused while the suggestion is not linked / match not confirmed',
+    admin.from('closet_items').update({ display_image_source: 'web_catalog' }).eq('id', tagId));
+  await rejects('web picture refused with a linked suggestion but no confirmed match',
+    admin.from('closet_items').update({ display_image_source: 'web_catalog', picture_suggestion_id: sugOk?.id }).eq('id', tagId));
+  await accepts('web picture accepted with a linked suggestion and a confirmed match',
+    admin.from('closet_items').update({ display_image_source: 'web_catalog', picture_suggestion_id: sugOk?.id, match_status: 'confirmed' }).eq('id', tagId));
+  const bItem = await accepts("B's item (for the owner-pair check)",
+    admin.from('closet_items').insert({ user_id: B, ingestion_channel: 'manual', display_image_source: 'user_original' }).select().single());
+  await rejects("an item cannot link another user's suggestion (closet_items_picture_suggestion_fkey)",
+    admin.from('closet_items').update({ picture_suggestion_id: sugOk?.id }).eq('id', bItem?.id), /closet_items_picture_suggestion_fkey/);
+  await accepts("review_status 'deferred' accepted", admin.from('closet_items').update({ review_status: 'deferred' }).eq('id', bItem?.id));
+  await rejects('unknown review_status refused', admin.from('closet_items').update({ review_status: 'later' }).eq('id', bItem?.id), /check constraint/i);
+  await rejects('negative credits refused', admin.from('match_attempts').insert({ user_id: A, decode_ok: true, credits: -1 }), /check constraint/i);
+  await accepts('credits logged on a lookup row', admin.from('match_attempts').insert({ user_id: A, decode_ok: true, credits: 6 }));
+  const today = await admin.rpc('lookup_credits_today');
+  check('lookup_credits_today counts today\'s credits (server key)', !today.error && Number(today.data) >= 6, today.error?.message ?? `credits=${today.data}`);
+  await rejects("app_settings web_images refuses an unknown value",
+    admin.from('app_settings').update({ value: 'maybe' }).eq('key', 'web_images'), /check constraint/i);
+  await rejects("app_settings lookup_user_daily refuses a negative number",
+    admin.from('app_settings').update({ value: -5 }).eq('key', 'lookup_user_daily'), /check constraint/i);
+  await rejects("app_settings lookup_user_daily refuses text",
+    admin.from('app_settings').update({ value: 'thirty' }).eq('key', 'lookup_user_daily'), /check constraint/i);
+  const ws = await admin.from('app_settings').select('key, value').in('key', ['web_images', 'lookup_user_daily', 'lookup_global_daily_credits']);
+  const wsMap = Object.fromEntries((ws.data ?? []).map((r) => [r.key, r.value]));
+  check('lookup settings present (web_images, lookup_user_daily, lookup_global_daily_credits)',
+    !ws.error && 'web_images' in wsMap && 'lookup_user_daily' in wsMap && 'lookup_global_daily_credits' in wsMap, ws.error?.message ?? JSON.stringify(wsMap));
+  const aBrowser = await login(A);
+  check('a signed-in browser cannot call lookup_credits_today', !!(await aBrowser.rpc('lookup_credits_today')).error);
+  // A's tag item keeps its accepted web picture: section 7 proves deleting the
+  // user still removes it and its suggestions.
+
   console.log('\n--- 3. Catalog images need provenance ---');
   await rejects('catalog image refused without source and retrieval time',
     admin.from('product_catalog').insert({ brand: 'GUARD-TEST', style_code: stamp + 'b', image_url: 'https://example.com/a.jpg' }));
   const c = await accepts('catalog image accepted with provenance',
     admin.from('product_catalog').insert({ brand: 'GUARD-TEST', style_code: stamp + 'c', image_url: 'https://example.com/a.jpg', source_url: 'https://example.com/p', retrieved_at: new Date().toISOString() }).select().single());
   if (c) catalogIds.push(c.id);
+
+  console.log('\n--- 3b. Shared catalog: verified entries, no user photos (20261215130000_catalog_feedback) ---');
+  const prov = { source_url: 'https://example.com/p', retrieved_at: new Date().toISOString() };
+  await rejects('catalog refuses a picture from our own storage (no user photo in the shared table)',
+    admin.from('product_catalog').insert({ brand: 'GUARD-TEST', style_code: stamp + 'd', image_url: 'https://bkjcipqkmohpjezkybvh.supabase.co/storage/v1/object/public/x/a.jpg', ...prov }));
+  await rejects('catalog verified_by must be barcode or reference',
+    admin.from('product_catalog').insert({ brand: 'GUARD-TEST', style_code: stamp + 'e', verified_by: 'similar' }));
+  await rejects('catalog removed_count cannot be negative',
+    admin.from('product_catalog').insert({ brand: 'GUARD-TEST', style_code: stamp + 'f', removed_count: -1 }));
+  const v = await accepts('verified catalog row accepted (reference), removed_count starts at 0',
+    admin.from('product_catalog').insert({ brand: 'GUARD-TEST', style_code: stamp + 'g', image_url: 'https://example.com/g.jpg', verified_by: 'reference', ...prov }).select().single());
+  if (v) {
+    catalogIds.push(v.id);
+    check('new catalog row has removed_count 0', v.removed_count === 0, String(v.removed_count));
+    check('catalog rows carry no user id column', !Object.keys(v).some((k) => /user/i.test(k)), Object.keys(v).join(','));
+  }
+  await rejects('a suggestion cannot point at a catalog row that does not exist',
+    admin.from('lookup_suggestions').insert({ item_id: goodItem?.id, user_id: A, kind: 'picture', image_url: 'https://e.com/a.jpg', source_url: 'https://e.com/p', match_level: 'exact', catalog_id: randomUUID() }));
+
+  console.log('\n--- 3c. A deferred run for user A never reads or writes user B\'s items or suggestions ---');
+  // Same code for A and B (a catalog hit is possible for both). The real
+  // runAutoLookup ("deferred", as the daily cron) runs for A in-process with
+  // the service key; paid keys blanked, network blocked except DEV Supabase.
+  const dCode = `DG${stamp}`;
+  const dCat = await accepts('verified catalog row for the deferred test',
+    admin.from('product_catalog').insert({ brand: 'DG Cat', style_code: dCode, color_code: '101', image_url: `https://img.rls-test.example/dg${stamp}.jpg`, source: 'example.com', verified_by: 'reference', ...prov }).select().single());
+  if (dCat) catalogIds.push(dCat.id);
+  const deferredItem = (user) => ({ user_id: user, name: 'deferred test', ingestion_channel: 'tag', display_image_source: 'emoji', emoji: '👚', category: 'Outerwear', color_hex: '#112233', is_complete: false, brand: 'DG Cat', style_code: dCode, color_code: '101', category_source: 'guess', review_status: 'deferred' });
+  const aDef = (await admin.from('closet_items').insert(deferredItem(A)).select().single()).data;
+  const bDef = (await admin.from('closet_items').insert(deferredItem(B)).select().single()).data;
+  if (!aDef || !bDef) throw new Error('deferred test items not created');
+  await admin.from('lookup_suggestions').insert({ item_id: bDef.id, user_id: B, kind: 'brand', value: 'B pending' });
+  const snapB = async () => JSON.stringify({
+    item: (await admin.from('closet_items').select('*').eq('id', bDef.id).single()).data,
+    sugg: (await admin.from('lookup_suggestions').select('*').eq('user_id', B).order('id')).data,
+    attempts: (await admin.from('match_attempts').select('id').eq('user_id', B)).data,
+  });
+  const runDeferred = (user, item) => {
+    const out = execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['--yes', 'tsx', 'scripts/lookup-eval/deferred-run.ts'], {
+      env: { ...process.env, SUPABASE_URL: url, SUPABASE_SERVICE_ROLE_KEY: service, FIRECRAWL_API_KEY: '', ANTHROPIC_API_KEY: '', DEFERRED_TEST_USER: user, DEFERRED_TEST_ITEM: item },
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+    });
+    return JSON.parse(out.trim().split(/\r?\n/).filter((l) => l.startsWith('{"status"')).pop());
+  };
+  const bBefore = await snapB();
+  const runA = runDeferred(A, aDef.id);
+  check("A's deferred run finished with no outside call", runA.status === 'ok' && runA.outcome === 'done' && runA.blocked === 0, JSON.stringify(runA));
+  const aSug = (await admin.from('lookup_suggestions').select('user_id, item_id, catalog_id').eq('item_id', aDef.id).eq('kind', 'picture')).data ?? [];
+  check("A's deferred run wrote A's own suggestion (from the shared catalog)", aSug.length === 1 && aSug[0].user_id === A && aSug[0].catalog_id === dCat?.id, JSON.stringify(aSug));
+  const aState = (await admin.from('closet_items').select('review_status').eq('id', aDef.id).single()).data;
+  check("A's item is no longer deferred", aState?.review_status !== 'deferred', JSON.stringify(aState));
+  check("A's deferred run left B's item, suggestions and lookup log unchanged (same code)", (await snapB()) === bBefore);
+  const runCross = runDeferred(A, bDef.id); // A's id with B's item: refused
+  check("A deferred run aimed at B's item does nothing", runCross.status === 'ok' && runCross.outcome !== 'done' && (await snapB()) === bBefore, JSON.stringify(runCross));
+  const aWrites = (await admin.from('match_attempts').select('item_id').eq('user_id', A).eq('item_id', bDef.id)).data ?? [];
+  const aOnB = (await admin.from('lookup_suggestions').select('id').eq('item_id', bDef.id).eq('user_id', A)).data ?? [];
+  check("no lookup log or suggestion of A points at B's item", aWrites.length === 0 && aOnB.length === 0, `${aWrites.length} log rows, ${aOnB.length} suggestions`);
 
   console.log('\n--- 4. Image records ---');
   const itemId = goodItem?.id;
@@ -203,6 +319,8 @@ try {
   check('purge list does NOT include a request 13 days old',
     !dueNot.error && !dueNot.data.some((r) => r.user_id === A), dueNot.error?.message);
 
+  await rejects('no new suggestions while the account is scheduled for deletion',
+    admin.from('lookup_suggestions').insert({ item_id: tagId, user_id: A, kind: 'brand', value: 'Locked' }), /account_pending_deletion/);
   await accepts('restore clears the deletion flag', flag(null));
   await accepts('after restore, new items are accepted again',
     admin.from('closet_items').insert({ ...base, display_image_source: 'user_original' }));
@@ -238,7 +356,7 @@ try {
     console.log(r.error ? `Could not delete test user ${id}: ${r.error.message}` : `Deleted test user ${id}`);
   }
   if (aId) {
-    for (const t of ['closet_items', 'item_images', 'match_attempts', 'events', 'consent_records', 'color_profiles', 'profiles']) {
+    for (const t of ['closet_items', 'item_images', 'match_attempts', 'events', 'consent_records', 'color_profiles', 'lookup_suggestions', 'profiles']) {
       const col = t === 'profiles' ? 'id' : 'user_id';
       const r = await admin.from(t).select('*', { count: 'exact', head: true }).eq(col, aId);
       check(`no ${t} rows left for the deleted user`, !r.error && r.count === 0, r.error?.message ?? `rows=${r.count}`);

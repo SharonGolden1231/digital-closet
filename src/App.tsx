@@ -32,9 +32,10 @@ import type {
 } from "./types";
 import { supabase, authConfigured, OPENED_FROM_RECOVERY_LINK } from "./lib/supabase";
 import { authFetch } from "./lib/authFetch";
-import { saveItem, loadCloset, newItemId, getPhotoUrl, deleteItem, reclassifyItem, updateItemSize, updateItemBrand, updateItemFit, findThisItem } from "./lib/closetSync";
-import { realBrand } from "./lib/brand";
+import { saveItem, loadCloset, newItemId, getPhotoUrl, deleteItem, reclassifyItem, updateItemSize, updateItemBrand, updateItemFit, findThisItem, acceptPictureSuggestion, removeSuggestion } from "./lib/closetSync";
+import { realBrand, hasBrand } from "./lib/brand";
 import { ItemBrandField } from "./components/closet/ItemBrandField";
+import { ItemPictureSuggestions } from "./components/closet/ItemPictureSuggestions";
 import type { AddMeta, Outfit } from "./lib/closetSync";
 import { BUCKETS, bucketOf, bucketLabel, emojiFor } from "./lib/taxonomy";
 import { ACCOUNT_DELETING_EVENT } from "./lib/authFetch";
@@ -1230,6 +1231,12 @@ function ChannelB({
       pattern: c.pattern,
       fit: c.fit,
       brand: careOnly ? "" : (result.extracted && result.extracted.brand) || "Unknown",
+      // Read from the label: a brand here is the label's ("label"), never
+      // replaced by the lookup. The codes start the lookup after saving.
+      brand_source: !careOnly && hasBrand(result.extracted && result.extracted.brand) ? "label" : null,
+      style_code: (result.extracted && result.extracted.reference) || null,
+      color_code: (result.decoded && result.decoded.color_code) || null,
+      barcode: (result.extracted && result.extracted.barcode) || null,
       material: c.material || (result.extracted && result.extracted.composition) || "",
       source_signals: ["tag_scan"],
       badge: "Digitized via Tag",
@@ -2023,6 +2030,8 @@ function ClosetGrid({
   onSaveBrand,
   onSaveFit,
   onFindItem,
+  onAcceptPicture,
+  onRemoveSuggestion,
   shopsFor,
   defaultUnits,
 }: {
@@ -2040,6 +2049,8 @@ function ClosetGrid({
   onSaveBrand: (item: ClosetItem, brand: string) => Promise<ClosetItem>;
   onSaveFit: (item: ClosetItem, fit: string) => Promise<ClosetItem>;
   onFindItem: (item: ClosetItem) => Promise<{ item: ClosetItem; note: string; brandSuggestion: string }>;
+  onAcceptPicture: (item: ClosetItem, suggestionId: string) => Promise<ClosetItem>;
+  onRemoveSuggestion: (item: ClosetItem, suggestionId: string) => Promise<ClosetItem>;
   shopsFor: string | null;
   defaultUnits?: SizeUnits;
 }) {
@@ -2120,6 +2131,7 @@ function ClosetGrid({
                 key={n}
                 src={it.imageUrl}
                 alt=""
+                referrerPolicy="no-referrer"
                 className="w-full rounded-lg object-cover"
                 style={{ aspectRatio: "1 / 1" }}
               />
@@ -2187,8 +2199,10 @@ function ClosetGrid({
             </button>
             {selected.imageUrl ? (
               <img
-                src={photoUrls[selected.id] || selected.imageUrl}
+                // An accepted web picture is shown instead of the own photo.
+                src={selected.webPicture ? selected.imageUrl : photoUrls[selected.id] || selected.imageUrl}
                 alt={selected.name}
+                referrerPolicy="no-referrer"
                 className="w-full rounded-2xl object-cover mb-4"
                 style={{ height: 200 }}
               />
@@ -2214,6 +2228,19 @@ function ClosetGrid({
                 const out = await onFindItem(selected);
                 setSelected(out.item);
                 return { note: out.note, brandSuggestion: out.brandSuggestion };
+              }}
+              onDismissSuggestion={async (id) => {
+                setSelected(await onRemoveSuggestion(selected, id));
+              }}
+            />
+            <ItemPictureSuggestions
+              item={selected}
+              canEdit={!saveState[selected.id]}
+              onAccept={async (id) => {
+                setSelected(await onAcceptPicture(selected, id));
+              }}
+              onRemove={async (id) => {
+                setSelected(await onRemoveSuggestion(selected, id));
               }}
             />
             <div className="space-y-2.5">
@@ -2392,6 +2419,7 @@ function OutfitBoard({ outfit, byId }: { outfit: Outfit; byId: Map<string, Close
                 <img
                   src={item.imageUrl}
                   alt={item.name}
+                  referrerPolicy="no-referrer"
                   className="w-full rounded-xl object-cover"
                   style={{ aspectRatio: "1 / 1" }}
                 />
@@ -2969,6 +2997,40 @@ export default function App() {
     return { item: updated, note, brandSuggestion: out.brandSuggestion };
   };
 
+  // Uses a suggested web picture as the item's picture (the database checks
+  // the item is this user's and web pictures are on). A picture accepted
+  // before goes back to the suggestions.
+  const acceptPicture = async (item: ClosetItem, suggestionId: string): Promise<ClosetItem> => {
+    await acceptPictureSuggestion(suggestionId);
+    const s = (item.suggestions || []).find((x) => x.id === suggestionId);
+    if (!s || s.kind !== "picture") return item;
+    const rest = (item.suggestions || []).filter((x) => x.id !== suggestionId);
+    const prev = item.webPicture;
+    const back = prev
+      ? [{ id: prev.suggestion_id, kind: "picture" as const, image_url: prev.image_url, source_url: prev.source_url, site: prev.site, level: prev.level }]
+      : [];
+    const updated: ClosetItem = {
+      ...item,
+      webPicture: { suggestion_id: s.id, image_url: s.image_url, source_url: s.source_url, site: s.site, level: s.level },
+      imageUrl: s.image_url,
+      suggestions: [...back, ...rest],
+    };
+    setItems((p) => p.map((i) => (i.id === item.id ? updated : i)));
+    return updated;
+  };
+
+  // Removes a suggestion: a suggested picture or brand, or the item's
+  // current web picture (the item goes back to its own photo or icon).
+  const dismissSuggestion = async (item: ClosetItem, suggestionId: string): Promise<ClosetItem> => {
+    await removeSuggestion(suggestionId);
+    const updated: ClosetItem =
+      item.webPicture && item.webPicture.suggestion_id === suggestionId
+        ? { ...item, webPicture: null, imageUrl: item.ownImageUrl }
+        : { ...item, suggestions: (item.suggestions || []).filter((x) => x.id !== suggestionId) };
+    setItems((p) => p.map((i) => (i.id === item.id ? updated : i)));
+    return updated;
+  };
+
   const addItem = (partial: Partial<ClosetItem>, imageUrl?: string, meta?: AddMeta) => {
     // Never invent a category: the add flows must supply one from the taxonomy.
     const category = canonicalCategory(partial.category);
@@ -3006,6 +3068,10 @@ export default function App() {
       fit_hip_cm: partial.fit_hip_cm ?? null,
       fit_source: partial.fit_source ?? null,
       category_source: partial.category_source ?? null,
+      style_code: partial.style_code ?? null,
+      color_code: partial.color_code ?? null,
+      barcode: partial.barcode ?? null,
+      brand_source: partial.brand_source ?? null,
     };
     setItems((prev) => [item, ...prev]);
     void persist(item, meta || {});
@@ -3215,6 +3281,8 @@ export default function App() {
               onSaveBrand={changeItemBrand}
               onSaveFit={changeItemFit}
               onFindItem={findItem}
+              onAcceptPicture={acceptPicture}
+              onRemoveSuggestion={dismissSuggestion}
               shopsFor={prof?.profile?.shops_for ?? null}
               defaultUnits={prof?.measurements?.units}
             />

@@ -3,6 +3,8 @@
 // query and never written to an item. Kept in code (no file read at run time,
 // so nothing extra has to be bundled with the function).
 
+import { brandCompareKey } from "../../../shared/brandNormalize.js";
+
 // Each group lists every spelling of one brand (added by Sharon 2026-12-01).
 export const BRAND_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ["AEO", "American Eagle", "American Eagle Outfitters"],
@@ -10,14 +12,12 @@ export const BRAND_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ["Babaton", "Aritzia"],
 ];
 
-// Brand name reduced to letters and digits: "PULL & BEAR" → "pullbear".
+// Brand name in its compare form (shared/brandNormalize.ts): legal and
+// country words removed, company names mapped to the brand, then letters and
+// digits only: "PULL & BEAR ESPAÑA S.A." → "pullbear". A brand the person
+// typed is stored as typed and compared in this form.
 export function brandKey(brand: string): string {
-  return brand
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/&/g, "")
-    .replace(/[^a-z0-9]/g, "");
+  return brandCompareKey(brand);
 }
 
 const GROUP_KEYS: string[][] = BRAND_ALIAS_GROUPS.map((g) => g.map(brandKey).filter(Boolean));

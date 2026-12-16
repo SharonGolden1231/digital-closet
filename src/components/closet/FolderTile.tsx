@@ -72,6 +72,7 @@ export function FolderTile({
         <img
           src={src}
           alt={bucket}
+          referrerPolicy="no-referrer"
           className="w-full object-cover"
           style={{ height: COVER_HEIGHT }}
           onError={() => setFailed(true)}

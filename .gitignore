@@ -14,3 +14,7 @@ docs/claude-code-trial/lookup-misses.csv
 
 # context-handoff session files (local only)
 .handoff/
+
+# local drafts, briefs and test tag photos (never committed)
+docs/claude-code-trial/
+tests tags/

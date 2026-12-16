@@ -15,12 +15,17 @@
     { "source": "/api/label-read", "destination": "/api/label?op=label-read" },
     { "source": "/api/classify-item", "destination": "/api/label?op=classify-item" },
     { "source": "/api/account", "destination": "/api/user?op=account" },
-    { "source": "/api/profile", "destination": "/api/user?op=profile" }
+    { "source": "/api/profile", "destination": "/api/user?op=profile" },
+    { "source": "/api/lookup-deferred", "destination": "/api/lookup-item?op=deferred" }
   ],
   "crons": [
     {
       "path": "/api/purge",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/lookup-deferred",
+      "schedule": "0 4 * * *"
     }
   ]
 }

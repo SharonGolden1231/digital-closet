@@ -109,7 +109,8 @@ function callLookup(token, itemId) {
     encoding: 'utf8',
     shell: process.platform === 'win32',
   });
-  const line = out.trim().split(/\r?\n/).pop();
+  // Last status line (a lookup started after a save may log more lines).
+  const line = out.trim().split(/\r?\n/).filter((l) => l.startsWith('{"status"')).pop();
   return JSON.parse(line).status;
 }
 
@@ -133,7 +134,8 @@ function callItemsPatch(token, body, method = 'PATCH') {
     encoding: 'utf8',
     shell: process.platform === 'win32',
   });
-  const line = out.trim().split(/\r?\n/).pop();
+  // Last status line (a lookup started after a save may log more lines).
+  const line = out.trim().split(/\r?\n/).filter((l) => l.startsWith('{"status"')).pop();
   return JSON.parse(line).status;
 }
 
@@ -142,6 +144,9 @@ async function seed(table, row) {
   if (r.error) throw new Error(`seed ${table} failed: ${r.error.message}`);
   return r.data;
 }
+
+// app_settings.web_images before the photo-link section changes it (restored in cleanup).
+let webImagesBefore;
 
 try {
   const A = await newUser('a');
@@ -406,11 +411,185 @@ try {
     `status=${aFit} fit=${fitAfter?.fit} fit_source=${fitAfter?.fit_source}`);
   const aClear = callItemsPatch(A.token, { id: pFit.id, garment_fit: '' });
   check("Empty garment fit clears it", aClear === 200 && (await fitOf())?.fit === null, `status=${aClear} fit=${(await fitOf())?.fit}`);
+
+  console.log('\n--- 11. Photo link: codes on save, suggestions, accept/remove, app_settings ---');
+  // 11a. Tag Scan save keeps the label codes and the brand source.
+  const codesOf = async (id) => (await admin.from('closet_items').select('style_code, color_code, barcode, brand_source').eq('id', id).maybeSingle()).data;
+  // Brand on the label and type read from it: no automatic lookup (pictures off).
+  const pCodes = postItem({ brand: 'RLS Brand', brand_source: 'label', category_source: 'label', style_code: '4239/311', color_code: '434', barcode: '04239311434026' });
+  const rCodes = await codesOf(pCodes.id);
+  check('Tag Scan save stores style_code, color_code, barcode and brand_source label',
+    pCodes.status === 200 && rCodes?.style_code === '4239/311' && rCodes?.color_code === '434' && rCodes?.barcode === '04239311434026' && rCodes?.brand_source === 'label',
+    `status=${pCodes.status} ${JSON.stringify(rCodes)}`);
+  const pBadBc = postItem({ brand: 'RLS Brand', category_source: 'label', style_code: '4239/311', barcode: '12AB' });
+  const rBadBc = await codesOf(pBadBc.id);
+  check('An invalid barcode is dropped (style code kept)', pBadBc.status === 200 && rBadBc?.barcode === null && rBadBc?.style_code === '4239/311',
+    `status=${pBadBc.status} ${JSON.stringify(rBadBc)}`);
+  const pCamCodes = postItem({ channel: 'camera', category_source: 'user', brand: 'RLS Brand', brand_source: 'label', style_code: 'X1', barcode: '12345678' });
+  const rCamCodes = await codesOf(pCamCodes.id);
+  check('Codes and brand_source label are taken from Tag Scan only (Camera: null)',
+    pCamCodes.status === 200 && rCamCodes?.style_code === null && rCamCodes?.barcode === null && rCamCodes?.brand_source === null,
+    `status=${pCamCodes.status} ${JSON.stringify(rCamCodes)}`);
+
+  // 11b. lookup_suggestions and app_settings are server only.
+  const picA = await seed('lookup_suggestions', { item_id: item.id, user_id: A.id, kind: 'picture', image_url: 'https://img.example.com/a.jpg', source_url: 'https://www.example.com/p/1', site: 'example.com', match_level: 'same_model' });
+  const brandA = await seed('lookup_suggestions', { item_id: item.id, user_id: A.id, kind: 'brand', value: 'RLS Found' });
+  check("B cannot read A's suggestions", emptyOrError(await B.client.from('lookup_suggestions').select('*').eq('item_id', item.id)));
+  check('A cannot read own suggestions from the browser (server only, via /api/items)', emptyOrError(await A.client.from('lookup_suggestions').select('*')));
+  check('anon cannot read suggestions', emptyOrError(await anonClient.from('lookup_suggestions').select('*')));
+  const bInsSug = await B.client.from('lookup_suggestions').insert({ item_id: item.id, user_id: A.id, kind: 'brand', value: 'B forged' }).select();
+  check("B cannot insert a suggestion for A's item", !!bInsSug.error);
+  const aInsSug = await A.client.from('lookup_suggestions').insert({ item_id: item.id, user_id: A.id, kind: 'brand', value: 'self' }).select();
+  check('A cannot insert suggestions from the browser (server only)', !!aInsSug.error);
+  await B.client.from('lookup_suggestions').update({ status: 'accepted' }).eq('id', picA.id);
+  const sugStatus = async (id) => (await admin.from('lookup_suggestions').select('status').eq('id', id).single()).data?.status;
+  check("B cannot change A's suggestion directly", (await sugStatus(picA.id)) === 'pending');
+
+  const settingsRow = await admin.from('app_settings').select('value').eq('key', 'web_images').single();
+  if (settingsRow.error) throw new Error('app_settings web_images missing (migration 20261215120000 applied?): ' + settingsRow.error.message);
+  webImagesBefore = settingsRow.data.value;
+  check('B cannot read app_settings', emptyOrError(await B.client.from('app_settings').select('*')));
+  check('anon cannot read app_settings', emptyOrError(await anonClient.from('app_settings').select('*')));
+  await B.client.from('app_settings').update({ value: 'all' }).eq('key', 'web_images');
+  await A.client.from('app_settings').update({ value: 'all' }).eq('key', 'web_images');
+  const wiNow = (await admin.from('app_settings').select('value').eq('key', 'web_images').single()).data?.value;
+  check('Users cannot switch web pictures on (app_settings unchanged)', JSON.stringify(wiNow) === JSON.stringify(webImagesBefore), `value=${JSON.stringify(wiNow)}`);
+  const bIns = await B.client.from('app_settings').insert({ key: 'lookup_user_daily', value: 9999 }).select();
+  check('Users cannot insert app_settings', !!bIns.error);
+
+  // 11c. Accept / remove functions.
+  const setWebImages = async (v) => {
+    const r = await admin.from('app_settings').update({ value: v }).eq('key', 'web_images');
+    if (r.error) throw new Error('could not set web_images: ' + r.error.message);
+  };
+  await setWebImages('all');
+  const itemState = async () => (await admin.from('closet_items').select('display_image_source, match_status, picture_suggestion_id').eq('id', item.id).single()).data;
+  const stateBefore = await itemState();
+  const bAcc = await B.client.rpc('accept_picture_suggestion', { p_suggestion_id: picA.id });
+  check("B cannot accept A's picture (accept_picture_suggestion refused)", !!bAcc.error && /suggestion_not_found/.test(bAcc.error.message),
+    bAcc.error ? bAcc.error.message : 'was accepted');
+  check("B's accept left A's suggestion and item unchanged", (await sugStatus(picA.id)) === 'pending' && JSON.stringify(await itemState()) === JSON.stringify(stateBefore));
+  const bRem = await B.client.rpc('remove_suggestion', { p_suggestion_id: picA.id });
+  check("B cannot remove A's picture suggestion", !!bRem.error && (await sugStatus(picA.id)) === 'pending', bRem.error?.message ?? 'was accepted');
+  const bRemBrand = await B.client.rpc('remove_suggestion', { p_suggestion_id: brandA.id });
+  check("B cannot remove A's brand suggestion", !!bRemBrand.error && (await sugStatus(brandA.id)) === 'pending', bRemBrand.error?.message ?? 'was accepted');
+  const anonAcc = await anonClient.rpc('accept_picture_suggestion', { p_suggestion_id: picA.id });
+  check('anon cannot call accept_picture_suggestion', !!anonAcc.error && (await sugStatus(picA.id)) === 'pending');
+  const anonRem = await anonClient.rpc('remove_suggestion', { p_suggestion_id: picA.id });
+  check('anon cannot call remove_suggestion', !!anonRem.error && (await sugStatus(picA.id)) === 'pending');
+  check('Users cannot call lookup_credits_today (server only)', !!(await B.client.rpc('lookup_credits_today')).error);
+
+  const aAcc = await A.client.rpc('accept_picture_suggestion', { p_suggestion_id: picA.id });
+  const accState = await itemState();
+  check('A can accept own picture: item shows it (web_catalog, confirmed, linked)',
+    !aAcc.error && accState?.display_image_source === 'web_catalog' && accState?.match_status === 'confirmed' && accState?.picture_suggestion_id === picA.id && (await sugStatus(picA.id)) === 'accepted',
+    aAcc.error?.message ?? JSON.stringify(accState));
+  const bRemAcc = await B.client.rpc('remove_suggestion', { p_suggestion_id: picA.id });
+  check("B cannot remove A's accepted picture", !!bRemAcc.error && (await itemState())?.display_image_source === 'web_catalog');
+  const aRem = await A.client.rpc('remove_suggestion', { p_suggestion_id: picA.id });
+  const remState = await itemState();
+  check('A can remove own picture: item goes back to its own photo',
+    !aRem.error && remState?.display_image_source === 'user_original' && remState?.picture_suggestion_id === null && (await sugStatus(picA.id)) === 'removed',
+    aRem.error?.message ?? JSON.stringify(remState));
+  const aRemBrand = await A.client.rpc('remove_suggestion', { p_suggestion_id: brandA.id });
+  check('A can remove own brand suggestion', !aRemBrand.error && (await sugStatus(brandA.id)) === 'removed', aRemBrand.error?.message);
+
+  await setWebImages('off');
+  const picA2 = await seed('lookup_suggestions', { item_id: item.id, user_id: A.id, kind: 'picture', image_url: 'https://img.example.com/b.jpg', source_url: 'https://www.example.com/p/2', site: 'example.com', match_level: 'exact' });
+  const offAcc = await A.client.rpc('accept_picture_suggestion', { p_suggestion_id: picA2.id });
+  check('Pictures off: even the owner cannot accept a picture', !!offAcc.error && /web_pictures_off/.test(offAcc.error.message) && (await sugStatus(picA2.id)) === 'pending',
+    offAcc.error?.message ?? 'was accepted');
+  await setWebImages('pilot');
+  const pilotAcc = await A.client.rpc('accept_picture_suggestion', { p_suggestion_id: picA2.id });
+  check('Pictures "pilot": refused for a user outside the pilot', !!pilotAcc.error && /web_pictures_off/.test(pilotAcc.error.message), pilotAcc.error?.message ?? 'was accepted');
+  await setWebImages(webImagesBefore);
+
+  const bOwnItem = linkOk.data?.id;
+  const bSetPic = await B.client.from('closet_items').update({ picture_suggestion_id: picA.id }).eq('id', bOwnItem);
+  check('A user cannot set picture_suggestion_id directly (no grant)', !!bSetPic.error, bSetPic.error ? '' : 'update was accepted');
+  const bWeb = await B.client.from('closet_items').update({ display_image_source: 'web_catalog' }).eq('id', bOwnItem);
+  check('A user cannot make an item show a web picture without an accepted suggestion', !!bWeb.error, bWeb.error ? '' : 'update was accepted');
+
+  console.log('\n--- 12. Shared catalog: B scans the code A already has ---');
+  // A verified catalog row (as a strict match writes it), A's item with that
+  // code showing the catalog picture, then B saves the same code.
+  await setWebImages('all');
+  const code = `RLS${stamp}`;
+  const cat = await seed('product_catalog', {
+    brand: 'RLS Cat', style_code: code, color_code: '101', name: 'rls catalog test',
+    source: 'example.com', source_url: 'https://www.example.com/p/cat', image_url: `https://img.rls-test.example/${stamp}.jpg`,
+    verified_by: 'reference', retrieved_at: new Date().toISOString(),
+  });
+  seededCatalog.push(cat.id);
+  const aCatItem = await seed('closet_items', { user_id: A.id, name: 'A catalog item', ingestion_channel: 'tag', display_image_source: 'emoji', emoji: '👚', category: 'Outerwear', color_hex: '#112233', is_complete: false, brand: 'RLS Cat', style_code: code, color_code: '101', category_source: 'label' });
+  createdItems.push(aCatItem.id);
+  const aCatSug = await seed('lookup_suggestions', { item_id: aCatItem.id, user_id: A.id, kind: 'picture', image_url: cat.image_url, source_url: cat.source_url, site: 'example.com', match_level: 'exact', catalog_id: cat.id });
+  const aCatAcc = await A.client.rpc('accept_picture_suggestion', { p_suggestion_id: aCatSug.id });
+  if (aCatAcc.error) throw new Error('A could not accept the catalog picture: ' + aCatAcc.error.message);
+  // B types the brand differently; it is compared in normalized form.
+  const bCatItem = await seed('closet_items', { user_id: B.id, name: 'B catalog item', ingestion_channel: 'tag', display_image_source: 'emoji', emoji: '👚', category: 'Outerwear', color_hex: '#112233', is_complete: false, brand: 'RLS CAT S.A.', style_code: code, color_code: '101', category_source: 'label' });
+  createdItems.push(bCatItem.id);
+
+  const hitOut = execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['--yes', 'tsx', 'scripts/lookup-eval/catalog-hit.ts'], {
+    env: {
+      ...process.env,
+      SUPABASE_URL: url.value,
+      SUPABASE_SERVICE_ROLE_KEY: service.value,
+      SUPABASE_PUBLISHABLE_KEY: anon.value,
+      VITE_SUPABASE_PUBLISHABLE_KEY: anon.value,
+      REQUIRE_AI_CONSENT: '0',
+      FIRECRAWL_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      CATALOG_TEST_TOKEN: B.token,
+      CATALOG_TEST_ITEM: bCatItem.id,
+    },
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
+  const hit = JSON.parse(hitOut.trim().split(/\r?\n/).filter((l) => l.startsWith('{"status"')).pop());
+  const bView = (hit.get?.items ?? []).find((i) => i.id === bCatItem.id);
+  const bPics = (bView?.suggestions ?? []).filter((s) => s.kind === 'picture');
+  check('B scanning the same code gets the catalog picture as a suggestion (exact)',
+    hit.status.lookup === 200 && hit.status.get === 200 && bPics.length === 1 && bPics[0].image_url === cat.image_url && bPics[0].level === 'exact',
+    JSON.stringify({ status: hit.status, pics: bPics }));
+  check('The catalog hit made no outside call (no search, no page read, no model: 0 credits)', hit.blocked === 0, `blocked=${hit.blocked}`);
+  const bResult = (await admin.from('match_attempts').select('credits, decode_method').eq('user_id', B.id).eq('decode_method', 'lookup:result').order('created_at', { ascending: false }).limit(1)).data?.[0];
+  check('The catalog hit is logged with 0 credits', bResult?.credits === 0, JSON.stringify(bResult));
+  const bSug = (await admin.from('lookup_suggestions').select('id, user_id, catalog_id').eq('item_id', bCatItem.id).eq('kind', 'picture')).data ?? [];
+  check("B's suggestion is B's own and points at the catalog row", bSug.length === 1 && bSug[0].user_id === B.id && bSug[0].catalog_id === cat.id, JSON.stringify(bSug));
+  const bBody = JSON.stringify(hit.get);
+  check("B's closet response names nothing of A (no user id, item, suggestion or catalog id)",
+    !bBody.includes(A.id) && !bBody.includes(aCatItem.id) && !bBody.includes(aCatSug.id) && !bBody.includes(cat.id),
+    'A data found in B response');
+  check("B's closet response does not include A's item", !(hit.get?.items ?? []).some((i) => i.id === aCatItem.id));
+  check("B cannot read A's item with this code", emptyOrError(await B.client.from('closet_items').select('id').eq('style_code', code).eq('user_id', A.id)));
+  check("B cannot read A's accepted suggestion", emptyOrError(await B.client.from('lookup_suggestions').select('*').eq('id', aCatSug.id)));
+  check('B cannot read the shared catalog directly', emptyOrError(await B.client.from('product_catalog').select('*').eq('id', cat.id)));
+  check('anon cannot read the shared catalog', emptyOrError(await anonClient.from('product_catalog').select('*').eq('id', cat.id)));
+  const bCatWrite = await B.client.from('product_catalog').update({ image_url: 'https://evil.example/x.jpg' }).eq('id', cat.id);
+  const catNow = (await admin.from('product_catalog').select('image_url, removed_count').eq('id', cat.id).single()).data;
+  check('B cannot change the shared catalog', catNow?.image_url === cat.image_url, bCatWrite.error?.message ?? JSON.stringify(catNow));
+  check('B cannot see that A owns it (no catalog row, no owner lookup function)', emptyOrError(await B.client.from('lookup_suggestions').select('user_id').eq('catalog_id', cat.id)));
+
+  // Removal feedback: counted on the catalog row, once; the row stays; A unaffected.
+  const bCatRem = await B.client.rpc('remove_suggestion', { p_suggestion_id: bSug[0]?.id });
+  await B.client.rpc('remove_suggestion', { p_suggestion_id: bSug[0]?.id });
+  const catAfter = (await admin.from('product_catalog').select('id, removed_count').eq('id', cat.id).maybeSingle()).data;
+  check("B removing the catalog picture counts once on the catalog row, which is kept", !bCatRem.error && catAfter?.removed_count === 1,
+    bCatRem.error?.message ?? JSON.stringify(catAfter));
+  const aCatState = (await admin.from('closet_items').select('display_image_source, picture_suggestion_id').eq('id', aCatItem.id).single()).data;
+  check("B's removal leaves A's picture as it is", aCatState?.display_image_source === 'web_catalog' && aCatState?.picture_suggestion_id === aCatSug.id, JSON.stringify(aCatState));
+  check("A accepting never changed the catalog row's level or wrote a new row",
+    ((await admin.from('product_catalog').select('id').eq('style_code', code)).data ?? []).length === 1);
+  await setWebImages(webImagesBefore);
 } catch (e) {
   fail++;
   console.log('\nFAIL  Test could not complete: ' + e.message);
 } finally {
   console.log('\n--- Cleanup ---');
+  try {
+    if (webImagesBefore !== undefined) await admin.from('app_settings').update({ value: webImagesBefore }).eq('key', 'web_images');
+  } catch {}
   try { if (storagePaths.length) await admin.storage.from(BUCKET).remove(storagePaths); } catch {}
   try { if (createdItems.length) await admin.from('closet_items').delete().in('id', createdItems); } catch {}
   try { if (createdBatches.length) await admin.from('batches').delete().in('id', createdBatches); } catch {}

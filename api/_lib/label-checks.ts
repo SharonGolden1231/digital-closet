@@ -17,6 +17,7 @@
 //    do not match the style code.
 
 import { type LabelReadResult, setStatus } from "./label-prompt.js";
+import { normalizeBrand } from "../../shared/brandNormalize.js";
 
 const GTIN_LENGTHS = [8, 12, 13, 14];
 
@@ -58,6 +59,9 @@ export function applyBarcodeChecks(input: LabelReadResult, raw: any): LabelReadR
 
   // 0. Normalise read values (formatting only, never content).
   result.brand = cleanValue(result.brand);
+  // Company name → brand; the Inditex group name ("ITX") → no brand
+  // (shared/brandNormalize.ts). The status is set again below.
+  result.brand = normalizeBrand(result.brand).brand;
   result.style_code = cleanValue(result.style_code);
   result.color_code = cleanColourCode(result.color_code);
   result.model_name = cleanValue(result.model_name);

@@ -11,11 +11,14 @@ export function ItemBrandField({
   canEdit,
   onSave,
   onFind,
+  onDismissSuggestion,
 }: {
   item: ClosetItem;
   canEdit: boolean;
   onSave: (brand: string) => Promise<void>;
   onFind?: () => Promise<{ note: string; brandSuggestion: string }>;
+  // "No" on a brand the automatic lookup found (stored as a suggestion).
+  onDismissSuggestion?: (suggestionId: string) => Promise<void>;
 }) {
   const brand = realBrand(item.brand);
   const [editing, setEditing] = useState(!brand);
@@ -26,16 +29,23 @@ export function ItemBrandField({
   const [findNote, setFindNote] = useState("");
   // Brand from a matched page for a brand the person set: saved only on tap.
   const [suggestion, setSuggestion] = useState("");
+  // Id of the stored suggestion (from the automatic lookup after saving).
+  const [suggestionId, setSuggestionId] = useState("");
   const [accepting, setAccepting] = useState(false);
+  const pending = (item.suggestions || []).find((s) => s.kind === "brand") as
+    | { id: string; kind: "brand"; value: string }
+    | undefined;
 
-  // A newly opened item starts from its own brand.
+  // A newly opened item starts from its own brand and any brand the
+  // automatic lookup found ("Found: X. Use it?").
   useEffect(() => {
     setEditing(!realBrand(item.brand));
     setValue(realBrand(item.brand));
     setError("");
     setFindNote("");
-    setSuggestion("");
-  }, [item.id, item.brand]);
+    setSuggestion(pending ? pending.value : "");
+    setSuggestionId(pending ? pending.id : "");
+  }, [item.id, item.brand, pending?.id]);
 
   const save = async () => {
     setBusy(true);
@@ -113,6 +123,7 @@ export function ItemBrandField({
               setFinding(true);
               setFindNote("");
               setSuggestion("");
+              setSuggestionId("");
               try {
                 const out = await onFind();
                 setFindNote(out.note);
@@ -158,7 +169,22 @@ export function ItemBrandField({
               >
                 {accepting ? "Saving…" : "Use it"}
               </button>
-              <button onClick={() => setSuggestion("")} className="text-xs" style={{ color: "var(--mid-grey)" }}>
+              <button
+                onClick={async () => {
+                  const id = suggestionId;
+                  setSuggestion("");
+                  setSuggestionId("");
+                  if (id && onDismissSuggestion) {
+                    try {
+                      await onDismissSuggestion(id);
+                    } catch (e: any) {
+                      setError(e?.message || "Couldn't remove the suggestion. Please try again.");
+                    }
+                  }
+                }}
+                className="text-xs"
+                style={{ color: "var(--mid-grey)" }}
+              >
                 No
               </button>
             </div>

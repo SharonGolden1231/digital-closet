@@ -12,6 +12,8 @@ export interface ClosetItem {
   source_signals: string[];
   badge: string;
   imageUrl?: string;
+  // The item's own photo (thumbnail), kept apart from an accepted web picture.
+  ownImageUrl?: string;
   addedAt: string;
   // Size as printed on the label (or entered by the person) and the body the
   // garment is made for, in cm. Sources: "label" (tag scan) or "user".
@@ -28,11 +30,35 @@ export interface ClosetItem {
   fit_source?: "label" | "brand_chart" | "user" | null;
   // Label codes saved with the item; "Find this item" needs one of them.
   style_code?: string | null;
+  color_code?: string | null;
   barcode?: string | null;
+  // Where the brand came from on first save ("label" = read from the tag).
+  brand_source?: "label" | "user" | null;
+  // Lookup state (server): "searching", "deferred" (over today's lookup
+  // limit, retried tomorrow), "ready", "no_picture", ...
+  review_status?: string | null;
+  // Accepted web picture (only when web pictures are on for this user).
+  webPicture?: WebPicture | null;
+  // Pending suggestions from the lookup (pictures only when web pictures are on).
+  suggestions?: LookupSuggestion[];
   // Where the category came from, sent when the item is first saved
   // ("user" = picked or confirmed by the person). Not read back yet.
   category_source?: "label" | "user" | "guess" | null;
 }
+
+// A picture the lookup found, shown by link to the source (never stored).
+export interface WebPicture {
+  suggestion_id: string;
+  image_url: string;
+  source_url: string;
+  site: string;
+  // "other_colour" is labelled as such; "similar" is never offered.
+  level: "exact" | "other_colour" | "same_model";
+}
+
+export type LookupSuggestion =
+  | ({ id: string; kind: "picture" } & Omit<WebPicture, "suggestion_id">)
+  | { id: string; kind: "brand"; value: string };
 
 export interface AdminLog {
   id: string;
@@ -78,6 +104,11 @@ export interface TagScanResponse {
     size_system?: string;
     size_equivalents?: { system?: string; value?: string }[];
     size_evidence?: string;
+    // Set by the server when the printed brand was a company name
+    // ("PULL & BEAR ESPAÑA S.A." → brand "Pull&Bear").
+    brand_as_printed?: string;
+    // The label names the Inditex group ("ITX"), not a brand.
+    brand_group_inditex?: boolean;
     // Body measurements from a body code like 165/84A (the code stays in size_raw).
     body_fit?: { height_cm?: number; chest_cm?: number; waist_cm?: number };
   };

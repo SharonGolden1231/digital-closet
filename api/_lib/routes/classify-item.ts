@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { requireUser, validImage } from "../gate.js";
+import { normalizeBrand } from "../../../shared/brandNormalize.js";
 
 const client = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -107,6 +108,14 @@ export default async function handler(req: any, res: any) {
     // Strip markdown if model wraps in code blocks
     const clean = text.replace(/```json\n?|\n?```/g, "").trim();
     const parsed = JSON.parse(clean);
+    // Same brand normalization as Tag Scan (shared/brandNormalize.ts).
+    if (parsed && typeof parsed.brand === "string") {
+      const nb = normalizeBrand(parsed.brand);
+      if (nb.changed) {
+        parsed.brand_as_printed = parsed.brand.slice(0, 120);
+        parsed.brand = nb.brand || "Unknown";
+      }
+    }
 
     return res.status(200).json(parsed);
   } catch (error: any) {

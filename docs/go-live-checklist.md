@@ -16,18 +16,20 @@ Merge gate: GitHub pull request #4 (phase3a-onboarding -> main, DRAFT, 26 commit
 
 ## B. Production setup (in order)
 - [ ] New Supabase Pro project in a US region (the current production project "Digital Closet production" is in Tokyo, ap-northeast-1, and has no users).
-- [ ] Apply ALL migration files in supabase/migrations/ to the new project, in filename order, starting from 20261013130000_phase1_foundation.sql (17 files as of 2026-12-03, the last being 20261201120000_value_sources.sql). main never received phases 1, 2a, 2b, 3a and 3b, so nothing can be assumed to exist.
+- [ ] Apply ALL migration files in supabase/migrations/ to the new project, in filename order, starting from 20261013130000_phase1_foundation.sql (19 files as of 2026-12-15, the last being 20261215130000_catalog_feedback.sql). main never received phases 1, 2a, 2b, 3a and 3b, so nothing can be assumed to exist.
 - [ ] Run the preview test against production on an iPhone as well as a computer (invite sign-up, request access + approve + joined label, consent, intro questions, two-account check, delete + cancel, purge dry run) before any invite is sent.
 - [ ] Production environment variables in Vercel: own CRON_SECRET (separate from preview), own CONSENT_HASH_KEY (new, kept in the password manager; losing it makes archived consent unmatchable), Supabase URL and keys of the NEW project, Anthropic key with a spend limit, PostHog key for production.
 - [ ] Supabase Authentication > URL Configuration: Site URL and Redirect URLs for the production address (password reset links land there).
 - [ ] Sign-ups OFF in Supabase (accounts only through invite codes). Stays off for good: no "first N users without a code".
 - [ ] Sharon's production account (sharongol1231@gmail.com): admin flag on, email confirmed, 3 personal invite codes issued. The only account that gets codes by hand.
 - [ ] Merge pull request #4 (Sharon, in GitHub), then confirm the production deploy is ready.
+- [ ] Before wave 1: admin query or view listing product_catalog rows by removed_count (highest first, with brand, style code, colour, source page and picture link), so a wrong shared match can be checked and corrected by hand. Rows are never deleted automatically.
 - [ ] First wave: Sharon creates founder codes with admin-cap or approves waiting-list requests, and sends the codes personally.
-- [ ] Upgrade Vercel to Pro before the pilot: Hobby is for non-commercial use and allows 12 functions (merged down to 8 on 2026-12-03).
+- [ ] Upgrade Vercel to Pro before the pilot: Hobby is for non-commercial use and allows 12 functions (9 API files as of 2026-12-16: access, admin-cap, admin-requests, chat, items, label, lookup-item, purge, user; other addresses are rewrites in vercel.json).
 - [ ] Purge dry run on production after deploy; confirm the nightly job runs.
 - [ ] Rate limits on login and AI routes (request-access already limited to 5 per network per hour); backups on.
 - [ ] Old Tokyo production project: pause or delete after the new one is live (it holds no users).
+- [ ] Photo link settings in production (app_settings, SQL editor): web_images stays "off" until the lawyer answers (then "pilot" or "all"); lookup_user_daily 30; lookup_global_daily_credits 1000 (a warning in the Vercel logs, lookups are not stopped). Confirm the daily /api/lookup-deferred cron (04:00 UTC) runs after deploy.
 - [ ] Choose the Firecrawl plan before the pilot; set the real price per credit in the lookup cost constant (testing uses the free allowance and a placeholder $0.005/credit). Check the plan's price per credit keeps a 6-credit item under $0.01 (on Hobby it may not).
 
 ## C. Legal and store (with the lawyer)
@@ -78,6 +80,7 @@ Rules to confirm:
 - Blocked: .ir domains and torob.com; never get around a site's anti-bot protection
 - Web pictures are shown by link to the source, never stored; weekly link check; icon fallback and "Picture no longer available — take a photo?" when a link breaks; pictures load without sending the referring page
 - Cost cap per item (decided 2026-11-30): max 6 Firecrawl credits (was 5; raised 2026-12-03 so rule 9 and search 2 can both run) + 2 small-model calls; plain page reads only (no question/JSON formats); cache and direct routes (e.g. Inditex barcode → product address) before any search; cost recorded per call in match_attempts.cost_usd. Cap 6 kept (Sharon 2026-12-03): vs cap 5, +15 credits for +2 pictures (7 vs 5 pictures; 9.14 vs 9.80 credits per picture).
+- Automatic lookup (feat/photo-link, Sharon 2026-12-15): every Tag Scan save with a style code or barcode starts the lookup on the server after the save answers. Pictures off: only when the brand is missing ("Unknown", "ITX") or the category is a guess. Over 30 lookups per user per UTC day the item is 'deferred' and the daily cron runs it the next day. Credits per lookup in match_attempts.credits. Only exact / other colour (labelled) / same model pictures are offered; "similar" is not offered. Shared catalog (product_catalog): checked before any search, a hit costs 0 credits; only strict matches are written (exact, barcode or reference found on the page; verified_by); a person accepting a suggestion never writes it; removals of a catalog picture are counted per row (removed_count), rows are never deleted automatically: check rows with a high count. Brands normalized from company names ("PULL & BEAR ESPAÑA S.A." → Pull&Bear; "ITX" → no brand + Inditex route); a typed brand is stored as typed and compared normalized.
 - Brand and category sources: label | product_page | user | guess; product page may fill brand and replace a guessed category only for exact / other colour / same model matches (decided 2026-11-30).
 Open questions:
 - Decided 2026-11-30: Tags mode does not ask for a garment photo; full design in docs/design/batch-upload.md

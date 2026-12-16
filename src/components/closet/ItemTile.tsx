@@ -15,7 +15,7 @@ export function ItemTile({ item, onSelect }: { item: ClosetItem; onSelect: (item
       style={{ background: "white", border: "1px solid var(--warm-grey)" }}
     >
       {item.imageUrl ? (
-        <img src={item.imageUrl} alt={item.name} className="w-full object-cover" style={{ height: 140 }} />
+        <img src={item.imageUrl} alt={item.name} referrerPolicy="no-referrer" className="w-full object-cover" style={{ height: 140 }} />
       ) : (
         <div
           className="w-full flex items-center justify-center"

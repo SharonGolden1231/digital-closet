@@ -1,4 +1,14 @@
-import { verifyUser } from "./_lib/gate.js";
+import { waitUntil } from "@vercel/functions";
+import { getAdminClient, verifyUser } from "./_lib/gate.js";
+import {
+  hasCode,
+  loadSettings,
+  pickRetries,
+  picturesOnForUser,
+  runAutoLookup,
+  type RetryRow,
+} from "./_lib/lookup/auto.js";
+import { brandCompareKey } from "../shared/brandNormalize.js";
 import {
   userClient,
   realBrand,
@@ -18,7 +28,9 @@ const LIST_COLUMNS =
   "id, name, category, subcategory, subcategory_confidence, brand, material, pattern, fit, color_names, ingestion_channel, display_image_source, emoji, is_complete, user_confirmed, created_at, " +
   "size, size_system, size_equivalents, size_evidence, size_source, body_code_raw, fit_height_cm, fit_chest_cm, fit_waist_cm, fit_hip_cm, fit_source, " +
   // Label codes: the app offers "Find this item" only when one is present.
-  "style_code, barcode";
+  "style_code, color_code, barcode, " +
+  // Lookup state, accepted web picture, safety-net timing.
+  "review_status, picture_suggestion_id, updated_at";
 
 // Same lists and ranges as the database checks (20261125120000_item_sizes.sql).
 const SIZE_SYSTEMS = ["letter", "EU", "US", "UK", "IT", "FR", "MX", "JP", "waist_length", "kids", "shoe", "other"];
@@ -178,6 +190,21 @@ function parseItem(body: any, userId: string): ParsedItem | { error: string } {
   }
   const hasPhoto = images.some((i) => i.image_type === "photo");
 
+  // Label codes (Tag Scan only), within the database limits. A code that does
+  // not fit is dropped, never stored half.
+  const codeCols: Record<string, unknown> = {};
+  if (channel === "tag") {
+    const style = text(body.style_code, 60);
+    const colour = text(body.color_code, 20);
+    const digits = typeof body.barcode === "string" ? body.barcode.replace(/\D/g, "") : "";
+    codeCols.style_code = style;
+    codeCols.color_code = colour;
+    codeCols.barcode = /^[0-9]{8,14}$/.test(digits) ? digits : null;
+  }
+  // Brand read from the tag: brand_source 'label' (the lookup never replaces it).
+  const brandSource =
+    channel === "tag" && body.brand_source === "label" && realBrand(body.brand) ? "label" : null;
+
   let raw: unknown = null;
   if (body.raw && typeof body.raw === "object") {
     const serialized = JSON.stringify(body.raw);
@@ -202,6 +229,8 @@ function parseItem(body: any, userId: string): ParsedItem | { error: string } {
 
   const row: Record<string, unknown> = {
     ...sizeCols,
+    ...codeCols,
+    ...(brandSource ? { brand_source: brandSource } : {}),
     id,
     user_id: userId,
     name,
@@ -229,6 +258,83 @@ function parseItem(body: any, userId: string): ParsedItem | { error: string } {
   };
 
   return { row, images };
+}
+
+type PictureOut = {
+  suggestion_id: string;
+  image_url: string;
+  source_url: string;
+  site: string;
+  level: string;
+};
+
+// Accepted picture and pending suggestions per item, for this user only.
+async function suggestionsFor(
+  userId: string,
+  rows: any[]
+): Promise<{ webPicture: Map<string, PictureOut>; pending: Map<string, any[]> }> {
+  const webPicture = new Map<string, PictureOut>();
+  const pending = new Map<string, any[]>();
+  const admin = getAdminClient();
+  if (!admin || rows.length === 0) return { webPicture, pending };
+  try {
+    const settings = await loadSettings(admin);
+    const pictures = await picturesOnForUser(admin, settings, userId);
+    const { data, error } = await admin
+      .from("lookup_suggestions")
+      .select("id, item_id, kind, value, image_url, source_url, site, match_level, status")
+      .eq("user_id", userId)
+      .in("status", ["pending", "accepted"])
+      .limit(5000);
+    if (error) throw new Error(error.message);
+    const accepted = new Map<string, string>();
+    for (const r of rows) if (r.picture_suggestion_id) accepted.set(r.id, r.picture_suggestion_id);
+    for (const s of (data ?? []) as any[]) {
+      if (s.kind === "picture") {
+        if (!pictures) continue;
+        const pic = { image_url: s.image_url, source_url: s.source_url, site: s.site || "", level: s.match_level };
+        if (s.status === "accepted" && accepted.get(s.item_id) === s.id) {
+          webPicture.set(s.item_id, { suggestion_id: s.id, ...pic });
+        } else if (s.status === "pending") {
+          const list = pending.get(s.item_id) ?? [];
+          list.push({ id: s.id, kind: "picture", ...pic });
+          pending.set(s.item_id, list);
+        }
+      } else if (s.kind === "brand" && s.status === "pending") {
+        const list = pending.get(s.item_id) ?? [];
+        list.push({ id: s.id, kind: "brand", value: s.value });
+        pending.set(s.item_id, list);
+      }
+    }
+  } catch (e: any) {
+    console.error("items: suggestions not loaded:", e?.message || e);
+  }
+  return { webPicture, pending };
+}
+
+async function settleBrandSuggestions(userId: string, itemId: string, brand: string): Promise<void> {
+  const admin = getAdminClient();
+  if (!admin) return;
+  const { data, error } = await admin
+    .from("lookup_suggestions")
+    .select("id, value")
+    .eq("user_id", userId)
+    .eq("item_id", itemId)
+    .eq("kind", "brand")
+    .eq("status", "pending");
+  if (error) {
+    console.error("items: brand suggestions not settled:", error.message);
+    return;
+  }
+  const now = new Date().toISOString();
+  for (const s of (data ?? []) as any[]) {
+    const same = brandCompareKey(s.value) !== "" && brandCompareKey(s.value) === brandCompareKey(brand);
+    await admin
+      .from("lookup_suggestions")
+      .update({ status: same ? "accepted" : "removed", decided_at: now })
+      .eq("id", s.id)
+      .eq("user_id", userId);
+  }
 }
 
 export default async function handler(req: any, res: any) {
@@ -321,11 +427,30 @@ export default async function handler(req: any, res: any) {
         }
       }
 
+      // Lookup suggestions (server-only table, read with the service key and
+      // pinned to this user). Pictures only when web pictures are on for them.
+      const extras = await suggestionsFor(auth.userId, rows);
+
       const items = rows.map((r) => {
         const path = pathFor(r.id);
         const thumbUrl = path ? urlByPath.get(path) : undefined;
-        return { ...r, thumbUrl: thumbUrl ?? null, hasPhoto: Boolean(byItem.get(r.id)?.photo) };
+        return {
+          ...r,
+          thumbUrl: thumbUrl ?? null,
+          hasPhoto: Boolean(byItem.get(r.id)?.photo),
+          webPicture: extras.webPicture.get(r.id) ?? null,
+          suggestions: extras.pending.get(r.id) ?? [],
+        };
       });
+
+      // Safety net: lookups that never ran, got stuck or were deferred
+      // before today start again after this answer.
+      const admin = getAdminClient();
+      if (admin) {
+        for (const id of pickRetries(rows as RetryRow[])) {
+          waitUntil(runAutoLookup(admin, auth.userId, id, "load"));
+        }
+      }
       return res.status(200).json({ items });
     }
 
@@ -339,6 +464,7 @@ export default async function handler(req: any, res: any) {
       const { error: insertError } = await db
         .from("closet_items")
         .insert(parsed.row);
+      const inserted = !insertError;
       if (insertError) {
         if (insertError.code === "23505") {
           // Duplicate id: fine for a retry of an earlier save, but only if
@@ -373,6 +499,15 @@ export default async function handler(req: any, res: any) {
           );
           return res.status(500).json({ error: "Couldn't save item photo." });
         }
+      }
+
+      // Item with a label code: the lookup runs on the server after this
+      // answer (waitUntil), so the save screen never waits for it. Whether it
+      // runs at all (pictures off, caps) is decided in runAutoLookup.
+      if (inserted && hasCode(parsed.row as any)) {
+        const admin = getAdminClient();
+        if (admin) waitUntil(runAutoLookup(admin, auth.userId, parsed.row.id as string, "save"));
+        else console.error("items: automatic lookup skipped, Supabase server settings missing");
       }
       return res.status(200).json({ ok: true, id: parsed.row.id });
     }
@@ -498,6 +633,10 @@ export default async function handler(req: any, res: any) {
       const row = (updated as any[] | null)?.[0];
       // Zero rows: removed in the meantime, or not this user's.
       if (!row) return res.status(404).json({ error: "Item not found." });
+
+      // The person chose a brand: a pending "Found: X. Use it?" for this item
+      // is settled (accepted when it is the same brand, else removed).
+      if (changesBrand) await settleBrandSuggestions(auth.userId, itemId, brandValue || "");
 
       // Same shape as one entry of the closet list (GET).
       const { data: imgs } = await db
